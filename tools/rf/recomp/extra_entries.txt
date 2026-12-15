@@ -1,0 +1,2 @@
+# Entry points static analysis cannot find (reached only through pointers computed at run
+# time), from the native build's "JIT entries" log line. One address per line; an odd address is Thumb code.

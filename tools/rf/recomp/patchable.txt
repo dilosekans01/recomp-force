@@ -1,0 +1,3 @@
+# Instructions rewritten in memory while the game runs (generate.py). The recompiled code checks
+# each one's word before running it and hands it to the interpreter when it has changed.
+# One address per line, odd for Thumb.

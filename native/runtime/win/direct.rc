@@ -1,0 +1,3 @@
+// recomp-force-direct.exe's resources (direct.c): the program's manifest and icon, as recomp-force.exe's (pwr.rc)
+1 24 "pwr.manifest"
+100 ICON "recomp-force.ico"

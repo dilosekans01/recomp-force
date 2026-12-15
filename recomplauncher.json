@@ -1,0 +1,38 @@
+{
+    "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+    "format": 1,
+    "name": "Recomp Force",
+    "repo": "gminustwo/recomp-force",
+    "saves": [
+        "{install}/user/native-save/savedata",
+        "{local}/recomp-force/user/native-save/savedata"
+    ],
+    "folders": {
+        "saves": [
+            {
+                "path": "{install}/user/native-save/savedata",
+                "if": "{install}/user/native-save/savedata"
+            },
+            {
+                "path": "{local}/recomp-force/user/native-save/savedata"
+            }
+        ],
+        "logs": [
+            {
+                "path": "{install}/user",
+                "if": "{install}/user"
+            },
+            {
+                "path": "{local}/recomp-force/user"
+            }
+        ]
+    },
+    "actions": [
+        {
+            "id": "saves",
+            "label": "Saves",
+            "help": "Your three save files (A, B and C).",
+            "open": "saves"
+        }
+    ]
+}

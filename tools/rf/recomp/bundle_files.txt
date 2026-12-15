@@ -1,0 +1,22 @@
+# Files the packages ship in recomp/ (same layout as here), so the launcher can build the
+# game's code from the player's own dump: CMakeLists.txt (bundle target) and
+# tools/rf/linux/build_appimage.sh read this list. No game code.
+tools/rf/recomp/analyze.py
+tools/rf/recomp/build_module.py
+tools/rf/recomp/ctr.py
+tools/rf/recomp/emit_arm.py
+tools/rf/recomp/emit_thumb.py
+tools/rf/recomp/extra_entries.txt
+tools/rf/recomp/generate.py
+tools/rf/recomp/patchable.txt
+tools/rf/recomp/ticks.cpp
+src/common/common_types.h
+src/common/string_literal.h
+src/core/arm/dynarmic/arm_tick_counts.cpp
+src/core/arm/dynarmic/arm_tick_counts.h
+src/core/arm/rf_aot/aot_generated.h
+src/core/arm/rf_aot/aot_module.cpp
+src/core/arm/rf_aot/aot_runtime.h
+src/core/arm/rf_aot/a64/emmintrin.h
+src/core/arm/rf_aot/a64/rf_sse_a64.h
+src/core/arm/rf_aot/a64/xmmintrin.h

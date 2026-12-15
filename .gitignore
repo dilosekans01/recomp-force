@@ -1,0 +1,28 @@
+# the game: dumps and anything extracted from them (players supply their own copy)
+*.3ds
+*.cci
+*.cxi
+*.cia
+*.zcci
+*.zcxi
+/dump/
+/extracted/
+# builds
+/build*/
+# the play and test folders: the dump's path, the library recompiled from it, saves, packs, caches, logs
+/run/
+/test*/
+# reverse-engineering notes and scratch output made from the game's code (never published)
+/work/
+__pycache__/
+*.pyc
+# debugging output (PWR_VK_DUMPTEX, PWR_SEQ, PWR_GXDUMP, PWR_EVTRACE) and captures
+*.pam
+*.ppm
+gxdump_*.bin
+evtrace.txt
+/captures/
+# release packages (tools/package)
+/dist/
+# crash dumps from MSYS2 tools
+*.stackdump

@@ -1,0 +1,3 @@
+// recomp-force-direct.exe (direct.c) inside recomp-force.exe, for the launcher to write beside it (launcher.cpp, the
+// direct start). CMake fills in the path (native/CMakeLists.txt).
+200 RCDATA "@RF_DIRECT_EXE@"
