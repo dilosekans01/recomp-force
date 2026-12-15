@@ -2008,64 +2008,177 @@ static VkBlendOp bop(uint32_t e) {
     static const VkBlendOp t[5] = { VK_BLEND_OP_ADD, VK_BLEND_OP_SUBTRACT, VK_BLEND_OP_REVERSE_SUBTRACT, VK_BLEND_OP_MIN, VK_BLEND_OP_MAX };
     return e < 5 ? t[e] : VK_BLEND_OP_ADD;
 }
-static VkPipeline make_pipeline(const PKey *kp) {
-    PKey k = *kp;
-    VkPipelineShaderStageCreateInfo st[2] = {
-        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = (VkShaderModule)(uintptr_t)k.vs, .pName = "main" },
-        { .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = k.nd ? fs_nd_mod : fs_mod, .pName = "main" } };
-    VkSpecializationMapEntry me[NSC]; for (uint32_t i = 0; i < NSC; i++) me[i] = (VkSpecializationMapEntry){ i, i * 4, 4 };
-    VkSpecializationInfo spi = { NSC, me, sizeof k.sc, k.sc };
-    st[1].pSpecializationInfo = &spi;
-    VkVertexInputBindingDescription vb = { 0, sizeof(Vtx), VK_VERTEX_INPUT_RATE_VERTEX };
-    VkVertexInputAttributeDescription va[6] = {
+/* a pipeline's state from its key, as one struct (its parts point into it): the whole pipeline and its parts
+   (make_pipeline_linked) take the same */
+typedef struct {
+    VkPipelineShaderStageCreateInfo st[2]; VkSpecializationMapEntry me[NSC]; VkSpecializationInfo spi;
+    VkVertexInputBindingDescription vb; VkVertexInputAttributeDescription va[6];
+    VkPipelineVertexInputStateCreateInfo vi; VkPipelineInputAssemblyStateCreateInfo ia; VkPipelineViewportStateCreateInfo vp;
+    VkPipelineRasterizationStateCreateInfo rs; VkPipelineMultisampleStateCreateInfo ms; VkPipelineDepthStencilStateCreateInfo ds;
+    VkPipelineColorBlendAttachmentState ba; VkPipelineColorBlendStateCreateInfo cb; VkPipelineDynamicStateCreateInfo dy;
+    VkFormat cf; VkPipelineRenderingCreateInfo ri; VkGraphicsPipelineCreateInfo ci; PKey k;
+} PState;
+static const VkDynamicState pdyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_CULL_MODE,
+    VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+    VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+    VK_DYNAMIC_STATE_STENCIL_REFERENCE };
+static void pstate_init(PState *P, const PKey *kp) {
+    memset(P, 0, sizeof *P);
+    P->k = *kp; const PKey *k = &P->k;
+    P->st[0] = (VkPipelineShaderStageCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = (VkShaderModule)(uintptr_t)k->vs, .pName = "main" };
+    P->st[1] = (VkPipelineShaderStageCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = k->nd ? fs_nd_mod : fs_mod, .pName = "main" };
+    for (uint32_t i = 0; i < NSC; i++) P->me[i] = (VkSpecializationMapEntry){ i, i * 4, 4 };
+    P->spi = (VkSpecializationInfo){ NSC, P->me, sizeof k->sc, k->sc };
+    P->st[1].pSpecializationInfo = &P->spi;
+    P->vb = (VkVertexInputBindingDescription){ 0, sizeof(Vtx), VK_VERTEX_INPUT_RATE_VERTEX };
+    const VkVertexInputAttributeDescription va[6] = {
         { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vtx, pos) }, { 1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vtx, col) },
         { 2, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vtx, uv) }, { 3, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vtx, uv[2]) },
         { 4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Vtx, quat) }, { 5, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vtx, view) } };
-    VkPipelineVertexInputStateCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
-        .vertexBindingDescriptionCount = k.gpu_vs ? 0 : 1, .pVertexBindingDescriptions = &vb, .vertexAttributeDescriptionCount = k.gpu_vs ? 0 : 6, .pVertexAttributeDescriptions = va };
-    VkPipelineInputAssemblyStateCreateInfo ia = { .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
-    VkPipelineViewportStateCreateInfo vp = { .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1 };
-    VkPipelineRasterizationStateCreateInfo rs = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1 };
-    VkPipelineMultisampleStateCreateInfo ms = { .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
-    VkPipelineDepthStencilStateCreateInfo ds = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
-    VkPipelineColorBlendAttachmentState ba = { .blendEnable = k.blend_on,
-        .srcColorBlendFactor = bf(k.blend >> 16 & 15), .dstColorBlendFactor = bf(k.blend >> 20 & 15), .colorBlendOp = bop(k.blend & 7),
-        .srcAlphaBlendFactor = bf(k.blend >> 24 & 15), .dstAlphaBlendFactor = bf(k.blend >> 28 & 15), .alphaBlendOp = bop(k.blend >> 8 & 7),
-        .colorWriteMask = k.cmask };
-    VkPipelineColorBlendStateCreateInfo cb = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &ba };
-    VkDynamicState dyn[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS, VK_DYNAMIC_STATE_CULL_MODE,
-        VK_DYNAMIC_STATE_FRONT_FACE, VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
-        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
-        VK_DYNAMIC_STATE_STENCIL_REFERENCE };
-    VkPipelineDynamicStateCreateInfo dy = { .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = sizeof dyn / sizeof *dyn, .pDynamicStates = dyn };
-    VkFormat cf = VK_FORMAT_R8G8B8A8_UNORM;
-    VkPipelineRenderingCreateInfo ri = { .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &cf,
-        .depthAttachmentFormat = k.has_depth ? depth_format : VK_FORMAT_UNDEFINED, .stencilAttachmentFormat = k.has_depth && has_stencil ? depth_format : VK_FORMAT_UNDEFINED };
-    VkGraphicsPipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2, .pStages = st,
-        .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vp, .pRasterizationState = &rs, .pMultisampleState = &ms,
-        .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy, .layout = playout };
+    memcpy(P->va, va, sizeof va);
+    P->vi = (VkPipelineVertexInputStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+        .vertexBindingDescriptionCount = k->gpu_vs ? 0 : 1, .pVertexBindingDescriptions = &P->vb, .vertexAttributeDescriptionCount = k->gpu_vs ? 0 : 6, .pVertexAttributeDescriptions = P->va };
+    P->ia = (VkPipelineInputAssemblyStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST };
+    P->vp = (VkPipelineViewportStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1 };
+    P->rs = (VkPipelineRasterizationStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1 };
+    P->ms = (VkPipelineMultisampleStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT };
+    P->ds = (VkPipelineDepthStencilStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+    P->ba = (VkPipelineColorBlendAttachmentState){ .blendEnable = k->blend_on,
+        .srcColorBlendFactor = bf(k->blend >> 16 & 15), .dstColorBlendFactor = bf(k->blend >> 20 & 15), .colorBlendOp = bop(k->blend & 7),
+        .srcAlphaBlendFactor = bf(k->blend >> 24 & 15), .dstAlphaBlendFactor = bf(k->blend >> 28 & 15), .alphaBlendOp = bop(k->blend >> 8 & 7),
+        .colorWriteMask = k->cmask };
+    P->cb = (VkPipelineColorBlendStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &P->ba };
+    P->dy = (VkPipelineDynamicStateCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = sizeof pdyn / sizeof *pdyn, .pDynamicStates = pdyn };
+    P->cf = VK_FORMAT_R8G8B8A8_UNORM;
+    P->ri = (VkPipelineRenderingCreateInfo){ .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .colorAttachmentCount = 1, .pColorAttachmentFormats = &P->cf,
+        .depthAttachmentFormat = k->has_depth ? depth_format : VK_FORMAT_UNDEFINED, .stencilAttachmentFormat = k->has_depth && has_stencil ? depth_format : VK_FORMAT_UNDEFINED };
+    P->ci = (VkGraphicsPipelineCreateInfo){ .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &P->ri, .stageCount = 2, .pStages = P->st,
+        .pVertexInputState = &P->vi, .pInputAssemblyState = &P->ia, .pViewportState = &P->vp, .pRasterizationState = &P->rs, .pMultisampleState = &P->ms,
+        .pDepthStencilState = &P->ds, .pColorBlendState = &P->cb, .pDynamicState = &P->dy, .layout = playout };
     /* the depth, stencil and culling state from the key (static_ds: the Vulkan 1.1 mode, ARM's driver); the 1.1 mode's
        pipelines are for a render pass of these formats */
     static const VkDynamicState dyn11[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS,
         VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK, VK_DYNAMIC_STATE_STENCIL_REFERENCE };
     if (static_ds) {
-        uint32_t d = k.ds;
-        rs.cullMode = d & 3; rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        ds.depthTestEnable = d >> 2 & 1; ds.depthWriteEnable = d >> 3 & 1; ds.depthCompareOp = (VkCompareOp)(d >> 4 & 7);
-        ds.stencilTestEnable = d >> 7 & 1;
-        ds.front = ds.back = (VkStencilOpState){ .failOp = (VkStencilOp)(d >> 11 & 7), .passOp = (VkStencilOp)(d >> 17 & 7),
-                                                 .depthFailOp = (VkStencilOp)(d >> 14 & 7), .compareOp = (VkCompareOp)(d >> 8 & 7) };
-        dy.dynamicStateCount = sizeof dyn11 / sizeof *dyn11; dy.pDynamicStates = dyn11;
+        uint32_t d = k->ds;
+        P->rs.cullMode = d & 3; P->rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        P->ds.depthTestEnable = d >> 2 & 1; P->ds.depthWriteEnable = d >> 3 & 1; P->ds.depthCompareOp = (VkCompareOp)(d >> 4 & 7);
+        P->ds.stencilTestEnable = d >> 7 & 1;
+        P->ds.front = P->ds.back = (VkStencilOpState){ .failOp = (VkStencilOp)(d >> 11 & 7), .passOp = (VkStencilOp)(d >> 17 & 7),
+                                                       .depthFailOp = (VkStencilOp)(d >> 14 & 7), .compareOp = (VkCompareOp)(d >> 8 & 7) };
+        P->dy.dynamicStateCount = sizeof dyn11 / sizeof *dyn11; P->dy.pDynamicStates = dyn11;
     }
     if (g_vk_rp) {
-        ci.pNext = NULL;
-        ci.renderPass = vk_rp_get(cf, VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_LOAD, k.has_depth ? depth_format : VK_FORMAT_UNDEFINED, has_stencil,
-                                  VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
+        P->ci.pNext = NULL;
+        P->ci.renderPass = vk_rp_get(P->cf, VK_IMAGE_LAYOUT_GENERAL, VK_ATTACHMENT_LOAD_OP_LOAD, k->has_depth ? depth_format : VK_FORMAT_UNDEFINED, has_stencil,
+                                     VK_ATTACHMENT_LOAD_OP_LOAD, VK_ATTACHMENT_STORE_OP_STORE);
+    }
+}
+
+/* ---------------- pipelines built from parts (VK_EXT_graphics_pipeline_library) ----------------
+   On a Steam Deck (RADV) a pipeline using one of the game's translated vertex shaders took 2.6-3.3 s to compile, the
+   driver compiling that whole vertex shader again for each pipeline; the mission briefing stood still ~22 s on nine of
+   them (2026-12-15). Built from four parts instead, each kept for the run (and in pwr_pipelines.bin): the vertex input
+   (two kinds), the vertex shader with the rasterization state (once per shader: the slow part, once), the fragment
+   shader with its specialization and depth state (one per material, quick), and the blending with the output formats.
+   A pipeline is then their link, without cross-stage optimization: milliseconds. video.c g_vk_gpl: RADV with fast
+   linking (PWR_VK_GPL=0|1 chooses); not for the Vulkan 1.1 mode or depth state in the pipelines (static_ds). */
+extern int g_vk_gpl;
+#ifdef VK_EXT_graphics_pipeline_library
+enum { PART_VI, PART_PR, PART_FS, PART_FO };
+typedef struct { uint8_t part, len; uint8_t key[168]; VkPipeline p; int state; } GPart;   /* state: 0 being built, 1 ready, -1 failed */
+#define GPART_N 8192
+static GPart gparts[GPART_N]; static int gparts_used;
+static pthread_mutex_t gpart_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t gpart_cond = PTHREAD_COND_INITIALIZER;
+unsigned g_vk_parts_built[4]; double g_vk_parts_ms[4];   /* (PWR_GX_STATS-free: the trace and the 2 s lines can show them) */
+static VkPipeline gpart_make(const PKey *kp, int part) {
+    PState P; pstate_init(&P, kp);
+    static const VkGraphicsPipelineLibraryFlagsEXT fl[4] = { VK_GRAPHICS_PIPELINE_LIBRARY_VERTEX_INPUT_INTERFACE_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_PRE_RASTERIZATION_SHADERS_BIT_EXT, VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_SHADER_BIT_EXT,
+        VK_GRAPHICS_PIPELINE_LIBRARY_FRAGMENT_OUTPUT_INTERFACE_BIT_EXT };
+    static const VkDynamicState d_pr[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE };
+    static const VkDynamicState d_fs[] = { VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE, VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
+        VK_DYNAMIC_STATE_STENCIL_TEST_ENABLE, VK_DYNAMIC_STATE_STENCIL_OP, VK_DYNAMIC_STATE_STENCIL_COMPARE_MASK, VK_DYNAMIC_STATE_STENCIL_WRITE_MASK,
+        VK_DYNAMIC_STATE_STENCIL_REFERENCE };
+    static const VkDynamicState d_fo[] = { VK_DYNAMIC_STATE_BLEND_CONSTANTS };
+    VkGraphicsPipelineLibraryCreateInfoEXT li = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_LIBRARY_CREATE_INFO_EXT, .pNext = &P.ri, .flags = fl[part] };
+    VkGraphicsPipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .flags = VK_PIPELINE_CREATE_LIBRARY_BIT_KHR };
+    switch (part) {
+    case PART_VI: ci.pVertexInputState = &P.vi; ci.pInputAssemblyState = &P.ia; break;
+    case PART_PR: ci.stageCount = 1; ci.pStages = &P.st[0]; ci.pViewportState = &P.vp; ci.pRasterizationState = &P.rs; ci.layout = playout;
+                  P.dy.dynamicStateCount = sizeof d_pr / sizeof *d_pr; P.dy.pDynamicStates = d_pr; ci.pDynamicState = &P.dy; break;
+    case PART_FS: ci.stageCount = 1; ci.pStages = &P.st[1]; ci.pDepthStencilState = &P.ds; ci.pMultisampleState = &P.ms; ci.layout = playout;
+                  P.dy.dynamicStateCount = sizeof d_fs / sizeof *d_fs; P.dy.pDynamicStates = d_fs; ci.pDynamicState = &P.dy; break;
+    default:      ci.pColorBlendState = &P.cb; ci.pMultisampleState = &P.ms;
+                  P.dy.dynamicStateCount = sizeof d_fo / sizeof *d_fo; P.dy.pDynamicStates = d_fo; ci.pDynamicState = &P.dy; break;
     }
     VkPipeline p = VK_NULL_HANDLE; double t0 = now_ms();
-    if (vkCreateGraphicsPipelines(dev, pcache, 1, &ci, NULL, &p)) fprintf(stderr, "pica_vk: pipeline creation failed\n");
+    if (vkCreateGraphicsPipelines(dev, pcache, 1, &ci, NULL, &p)) { p = VK_NULL_HANDLE; fprintf(stderr, "pica_vk: a pipeline part (%d) could not be built\n", part); }
+    g_vk_parts_ms[part] += now_ms() - t0; g_vk_parts_built[part]++;
+    static int ptrace = -1; if (ptrace < 0) ptrace = getenv("PWR_VK_PIPE_TRACE") != NULL;
+    if (ptrace) { static const char *nm[4] = { "vertex input", "vertex shader", "fragment shader", "blending" };
+                  fprintf(stderr, "vk: pipeline part: %s (%.0f ms)%s\n", nm[part], now_ms() - t0, part == PART_PR ? (kp->gpu_vs ? " (a GPU vertex shader)" : "") : ""); }
+    return p;
+}
+/* the part for this key (built here when missing; one another thread is building is waited for); NULL: none */
+static VkPipeline gpart_get(const PKey *k, int part) {
+    uint8_t key[168]; int n = 0;
+    switch (part) {
+    case PART_VI: key[n++] = k->gpu_vs; break;
+    case PART_PR: memcpy(key, &k->vs, 8); n = 8; key[n++] = k->has_depth; break;   /* (all parts with the same formats: without, 3D came out wrong) */
+    case PART_FS: key[n++] = k->nd; key[n++] = k->has_depth; memcpy(key + n, k->sc, sizeof k->sc); n += sizeof k->sc; break;
+    default:      memcpy(key, &k->blend, 4); n = 4; key[n++] = k->blend_on; key[n++] = k->cmask; key[n++] = k->has_depth; break;
+    }
+    uint32_t h = 2166136261u ^ (uint32_t)part; for (int i = 0; i < n; i++) h = (h ^ key[i]) * 16777619u;
+    pthread_mutex_lock(&gpart_lock);
+    GPart *e = NULL;
+    for (uint32_t j = h & (GPART_N - 1);; j = (j + 1) & (GPART_N - 1)) {
+        GPart *c = &gparts[j];
+        if (!c->len) {   /* not there: taken by this thread to build */
+            if (gparts_used >= GPART_N * 3 / 4) { pthread_mutex_unlock(&gpart_lock); return VK_NULL_HANDLE; }   /* full: whole pipelines from now on */
+            c->part = (uint8_t)part; c->len = (uint8_t)n; memcpy(c->key, key, (size_t)n); c->state = 0; gparts_used++;
+            pthread_mutex_unlock(&gpart_lock);
+            VkPipeline p = gpart_make(k, part);
+            pthread_mutex_lock(&gpart_lock); c->p = p; c->state = p ? 1 : -1; pthread_cond_broadcast(&gpart_cond); pthread_mutex_unlock(&gpart_lock);
+            return p;
+        }
+        if (c->part == part && c->len == n && !memcmp(c->key, key, (size_t)n)) { e = c; break; }
+    }
+    while (e->state == 0) pthread_cond_wait(&gpart_cond, &gpart_lock);
+    VkPipeline p = e->state > 0 ? e->p : VK_NULL_HANDLE;
+    pthread_mutex_unlock(&gpart_lock);
+    return p;
+}
+static VkPipeline make_pipeline_linked(const PKey *k) {
+    VkPipeline lib[4];
+    for (int i = 0; i < 4; i++) if (!(lib[i] = gpart_get(k, i))) return VK_NULL_HANDLE;
+    VkPipelineLibraryCreateInfoKHR li = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, .libraryCount = 4, .pLibraries = lib };
+    VkGraphicsPipelineCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &li, .layout = playout };
+    VkPipeline p = VK_NULL_HANDLE;
+    if (vkCreateGraphicsPipelines(dev, pcache, 1, &ci, NULL, &p)) { fprintf(stderr, "pica_vk: a pipeline could not be linked from its parts\n"); return VK_NULL_HANDLE; }
+    return p;
+}
+#endif
+static int gpl_use(void) {
+#ifdef VK_EXT_graphics_pipeline_library
+    return g_vk_gpl && !g_vk_rp && !static_ds;
+#else
+    return 0;
+#endif
+}
+
+static VkPipeline make_pipeline(const PKey *kp) {
+    VkPipeline p = VK_NULL_HANDLE; double t0 = now_ms(); int linked = 0;
+#ifdef VK_EXT_graphics_pipeline_library
+    if (gpl_use()) linked = (p = make_pipeline_linked(kp)) != VK_NULL_HANDLE;
+#endif
+    if (!p) {
+        PState P; pstate_init(&P, kp);
+        if (vkCreateGraphicsPipelines(dev, pcache, 1, &P.ci, NULL, &p)) fprintf(stderr, "pica_vk: pipeline creation failed\n");
+    }
+    const PKey k = *kp;
     static int ptrace = -1; if (ptrace < 0) ptrace = getenv("PWR_VK_PIPE_TRACE") != NULL;   /* each new pipeline's key, to spot keys that change every frame */
-    if (ptrace) { fprintf(stderr, "vk: pipeline (%.0f ms) vs %llx blend %x/%u cmask %x depth %u nd %u sc", now_ms() - t0, (unsigned long long)k.vs, k.blend, k.blend_on, k.cmask, k.has_depth, k.nd);
+    if (ptrace) { fprintf(stderr, "vk: pipeline (%.0f ms%s) vs %llx blend %x/%u cmask %x depth %u nd %u sc", now_ms() - t0, linked ? ", linked" : "", (unsigned long long)k.vs, k.blend, k.blend_on, k.cmask, k.has_depth, k.nd);
                   for (int i = 0; i < NSC; i++) fprintf(stderr, " %x", k.sc[i]); fputc('\n', stderr); }
     atomic_store(&pcache_dirty, 1);
     return p;

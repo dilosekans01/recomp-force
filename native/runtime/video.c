@@ -84,6 +84,7 @@ static int has_colorspace_ext, has_hdr_metadata;
 static PFN_vkExportMetalObjectsEXT export_metal;
 #endif
 int g_vk_attachment_none;   /* pica_vk.c: VK_ATTACHMENT_LOAD_OP_NONE and STORE_OP_NONE can be used (VK_KHR/EXT_load_store_op_none) */
+int g_vk_gpl;   /* pica_vk.c: pipelines built from parts (VK_EXT_graphics_pipeline_library with fast linking) */
 int g_vk_driver_id;         /* pica_vk.c: the device's VkDriverId (0: not known) */
 static VkImageView sc_views[MAX_IMAGES];
 static VkDeviceMemory stage_mem;
@@ -1054,6 +1055,11 @@ static int vk_open(int win_w, int win_h, int probe) {
         if (!strcmp(dep[i].extensionName, "VK_EXT_load_store_op_none")) has_ext_none = 1;
     }
     const char *op_none = has_khr_none ? "VK_KHR_load_store_op_none" : has_ext_none ? "VK_EXT_load_store_op_none" : NULL;
+    int has_gpl = 0, has_plib = 0;   /* pipelines from parts (pica_vk.c make_pipeline) */
+    for (uint32_t i = 0; i < nde; i++) {
+        if (!strcmp(dep[i].extensionName, "VK_EXT_graphics_pipeline_library")) has_gpl = 1;
+        if (!strcmp(dep[i].extensionName, "VK_KHR_pipeline_library")) has_plib = 1;
+    }
     int has_metal_objects = 0;   /* MoltenVK: the drawable taken outside the queue (export_metal) */
 #ifdef __APPLE__
     for (uint32_t i = 0; i < nde; i++) if (!strcmp(dep[i].extensionName, VK_EXT_METAL_OBJECTS_EXTENSION_NAME)) has_metal_objects = 1;
@@ -1061,11 +1067,18 @@ static int vk_open(int win_w, int win_h, int probe) {
 #endif
     int diag_fault, diag_marks; vk_diag_wanted(dep, nde, &diag_fault, &diag_marks);   /* if the GPU is lost: where (vk_diag.c) */
     free(dep);
-    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; }   /* safe levels: no optional device extensions (safe_begin) */
+    if (safe_level >= 1) { has_push = 0; op_none = NULL; has_hdr_metadata = 0; has_metal_objects = 0; diag_fault = diag_marks = 0; has_gpl = 0; }   /* safe levels: no optional device extensions (safe_begin) */
+#ifdef VK_EXT_graphics_pipeline_library
+    VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT gpl_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT },
+                                                       gpl_on = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE };
+    if (has_gpl && has_plib) f13.pNext = &gpl_have;   /* (the device-fault query goes after it, below) */
+#else
+    has_gpl = 0;
+#endif
 #ifdef VK_EXT_device_fault
     VkPhysicalDeviceFaultFeaturesEXT fault_have = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT },
                                      fault_on = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE };
-    if (diag_fault) f13.pNext = &fault_have;
+    if (diag_fault) { if (f13.pNext) ((VkBaseOutStructure *)f13.pNext)->pNext = (VkBaseOutStructure *)&fault_have; else f13.pNext = &fault_have; }
 #else
     diag_fault = 0;
 #endif
@@ -1098,7 +1111,7 @@ static int vk_open(int win_w, int win_h, int probe) {
         en10.robustBufferAccess = f10.robustBufferAccess;
         if (vk13 ? f2.features.robustBufferAccess : f10.robustBufferAccess) fprintf(stderr, "video: robust buffer access on\n");
     }
-    const char *dext[10] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; uint32_t ndext = 1;
+    const char *dext[12] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME }; uint32_t ndext = 1;
 #ifdef VK_EXT_device_fault
     diag_fault = diag_fault && vk13 && fault_have.deviceFault;
     if (diag_fault) { dext[ndext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME; en13.pNext = &fault_on; }
@@ -1115,6 +1128,29 @@ static int vk_open(int win_w, int win_h, int probe) {
     g_vk_attachment_none = vk_hw && !has_portability_subset && op_none;
     if (g_vk_attachment_none) dext[ndext++] = op_none;
     if (vk_hw) fprintf(stderr, "video: depth left alone by passes that don't use it: %s\n", g_vk_attachment_none ? op_none : "no (loaded and stored)");
+    g_vk_gpl = 0;
+#ifdef VK_EXT_graphics_pipeline_library
+    {   /* Pipelines built from parts, each part kept (pica_vk.c make_pipeline): on a Steam Deck (RADV) a pipeline with one of
+           the game's translated vertex shaders took ~3 s to compile, the driver compiling that shader again for each one
+           (2026-12-15). With fast linking only, by default on RADV (where it was measured); PWR_VK_GPL=0|1 chooses. */
+        int fast = 0;
+        if (vk13 && has_gpl && has_plib && gpl_have.graphicsPipelineLibrary) {
+            PFN_vkGetPhysicalDeviceProperties2 props2 = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties2");
+            VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT gp = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_PROPERTIES_EXT };
+            VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &gp };
+            if (props2) { props2(phys, &p2); fast = gp.graphicsPipelineLibraryFastLinking; }
+        }
+        const char *e = getenv("PWR_VK_GPL");
+        g_vk_gpl = fast && (e ? atoi(e) != 0 : g_vk_driver_id == VK_DRIVER_ID_MESA_RADV);   /* (pica_vk.c: not with the depth state in the pipelines) */
+        if (g_vk_gpl) {
+            dext[ndext++] = "VK_KHR_pipeline_library"; dext[ndext++] = "VK_EXT_graphics_pipeline_library";
+            gpl_on.pNext = en13.pNext; en13.pNext = &gpl_on;
+        }
+        if (vk13) fprintf(stderr, "video: pipelines built from parts (graphics pipeline libraries): %s\n", g_vk_gpl ? "yes" :
+                          !(has_gpl && has_plib && gpl_have.graphicsPipelineLibrary) ? "no (not offered)" : !fast ? "no (no fast linking)" :
+                          e ? "no (PWR_VK_GPL=0)" : "no (whole pipelines with this driver)");
+    }
+#endif
     VkDeviceCreateInfo dci = { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = vk13 ? &en2 : NULL, .queueCreateInfoCount = 1, .pQueueCreateInfos = &qci,
         .enabledExtensionCount = ndext, .ppEnabledExtensionNames = dext, .pEnabledFeatures = g_vk_rp ? &en10 : NULL };
     if (g_vk_rp) fprintf(stderr, "video: Vulkan %u.%u without 1.3's dynamic rendering (%d) and demote to helper (%d): the Vulkan 1.1 mode "
