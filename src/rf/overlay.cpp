@@ -33,6 +33,8 @@ extern "C" int uds_online_available(void);     // online rooms (runtime/uds_onli
 extern "C" int uds_online_room(char* code, size_t n, int* players, int* max);
 extern "C" void uds_online_status(char* out, size_t n);
 extern "C" int ff_local_play_screen(void);       // Blast Ball's Local Play list showing (runtime/rf/ff_screen.cpp)
+extern "C" int ff_menu_shown(void);              // a menu of the game's showing (runtime/rf/ff_screen.cpp)
+extern "C" void ff_room_banner(float bottom);    // the room code's bottom, the view's fraction (0: none; same, the mission select)
 extern "C" int rf_packs_offer_count(void);       // texture packs to download (runtime/rf/pack_download.cpp)
 extern "C" int rf_packs_offer(int i, const char** name, const char** note, double* mb, int* installed);
 extern "C" int rf_packs_state(int* index, float* progress, char* msg, size_t n);
@@ -1124,8 +1126,11 @@ void Overlay::DrawHint(float scale, float width, float height) {
 }
 
 // recomp-force's online play (2026-12-15, the user: "Can you add text here as to how to do this/what to do? Most people
-// will probably use the private relay"): over Blast Ball's Local Play list, a card saying how to host and join; and while
-// this copy hosts an online room, its code at the view's top (on the menus, and for its first two minutes)
+// will probably use the private relay"): over Local Play's list (Blast Ball's, the campaign's co-op), a card saying how to
+// host and join; and while this copy hosts an online room, its code at the view's top (on the menus, and for its first two
+// minutes; the mission select's briefing goes under it, ff_screen.cpp)
+// (the room code's box this frame, for the FPS counter beside it: x1, y0, y1; none: y1 0)
+static float room_box[3] = {0.f, 0.f, 0.f};
 void Overlay::DrawOnlineHelp(float scale, float width, float height) {
     const PlayerSettings& p = GetPlayerSettings();
     auto* draw = ImGui::GetForegroundDrawList();
@@ -1134,22 +1139,28 @@ void Overlay::DrawOnlineHelp(float scale, float width, float height) {
     char room[8] = "";
     int players = 0, max = 0;
     static double room_since = -1.0;
+    float banner = 0.f;
+    room_box[2] = 0.f;
     if (uds_online_room(room, sizeof room, &players, &max)) {
         if (room_since < 0.0) room_since = previous_time;
-        const bool menu = static_cast<Presentation::Bottom>(Presentation::bottom.load()) == Presentation::Bottom::Menu;
-        if (menu || previous_time - room_since < 120.0) {
+        if (ff_menu_shown() || previous_time - room_since < 120.0) {
             char line[64];
             std::snprintf(line, sizeof line, "Room code  %s", room);
             const float size = 26.f * scale;
             const ImVec2 t = font->CalcTextSizeA(size, FLT_MAX, 0.f, line);
-            const ImVec2 at{(width - t.x) * .5f, 14.f * scale + pad};
-            draw->AddRectFilled({at.x - pad * 1.5f, at.y - pad}, {at.x + t.x + pad * 1.5f, at.y + t.y + pad}, IM_COL32(4, 14, 22, 200), 6.f * scale);
-            draw->AddRect({at.x - pad * 1.5f, at.y - pad}, {at.x + t.x + pad * 1.5f, at.y + t.y + pad}, IM_COL32(66, 204, 252, 200), 6.f * scale, 0, 1.5f * scale);
+            // (close to the top: the lobby's mission box has its title right under it)
+            const float vp = pad * .6f;
+            const ImVec2 at{(width - t.x) * .5f, 3.f * scale + vp};
+            banner = (at.y + t.y + vp) / height;
+            room_box[0] = at.x + t.x + pad * 1.5f; room_box[1] = at.y - vp; room_box[2] = at.y + t.y + vp;
+            draw->AddRectFilled({at.x - pad * 1.5f, at.y - vp}, {at.x + t.x + pad * 1.5f, at.y + t.y + vp}, IM_COL32(4, 14, 22, 200), 6.f * scale);
+            draw->AddRect({at.x - pad * 1.5f, at.y - vp}, {at.x + t.x + pad * 1.5f, at.y + t.y + vp}, IM_COL32(66, 204, 252, 200), 6.f * scale, 0, 1.5f * scale);
             draw->AddText(font, size, at, IM_COL32(220, 240, 255, 255), line);
         }
     } else {
         room_since = -1.0;
     }
+    ff_room_banner(banner);
     if (!ff_local_play_screen() || !uds_online_available()) return;
     // the card: at the view's right, above the game's description
     const char* title = "Playing online";
@@ -1777,7 +1788,9 @@ void Overlay::DrawFps(float scale, float width) {
     std::snprintf(label, sizeof(label), "%.0f FPS", fps);
     const float size = 18.f * scale;
     const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.f, label);
-    const ImVec2 pos{(width - text.x) / 2.f, 8.f * scale};
+    ImVec2 pos{(width - text.x) / 2.f, 8.f * scale};
+    if (room_box[2] > 0.f)   // (the online room's code there: beside it)
+        pos = {room_box[0] + 10.f * scale, (room_box[1] + room_box[2] - text.y) * .5f};
     auto* draw = ImGui::GetForegroundDrawList();
     draw->AddRectFilled({pos.x - 6.f * scale, pos.y - 3.f * scale},
                         {pos.x + text.x + 6.f * scale, pos.y + text.y + 3.f * scale},
