@@ -6,7 +6,8 @@
  * Between copies: a protocol of the port's own over UDP (magic "RFU1"), the host in the middle as a 3DS host is:
  *   - SCAN: a scanning copy asks (the local network's broadcast, this computer's ports, the join addresses given);
  *     a host answers with BEACON (its network's information and players), which the scan returns to the game as a
- *     3DS beacon frame (the format its code parses: fixed fields, SSID, Nintendo's tags);
+ *     3DS beacon frame (the format its code parses: fixed fields, SSID, Nintendo's tags); a host also broadcasts its
+ *     BEACON once a second unasked (a network where one computer's broadcasts never reach the other's);
  *   - JOIN / JOINED / REJECT: a player joins; the host gives it a node id and the players; NODES tells everyone of a
  *     change; LEAVE, BYE (the host closed the network) and silence for 6 s end a link; PING every second keeps it;
  *   - DATA: the game's packets (source and destination node, channel): sent to the host, which keeps them, passes them
@@ -16,7 +17,8 @@
  *
  * Settings: the menu's Join address (settings.ini [General] join_address, "host[:port],...": hosts over the internet; this
  * network's are found without it). Tests: PWR_UDS_PORT (the first port tried, 46110; the next free of 8 is taken, so
- * copies on one computer each get one), PWR_UDS_PEER (more join addresses), PWR_UDS_TRACE=1 (every call). */
+ * copies on one computer each get one), PWR_UDS_PEER (more join addresses), PWR_UDS_TRACE=1 (every call),
+ * PWR_UDS_DELAY / PWR_UDS_JITTER / PWR_UDS_LOSS (internet distance on a home network: see "a test network" below). */
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -176,12 +178,81 @@ static size_t beacon_frame(const uint8_t *ni, const uint8_t nodes[MAX_NODES][NOD
     return o;
 }
 
+/* ---- a test network: the internet's distance on a home network (2026-12-15, the user: "test it at internet ping").
+   PWR_UDS_DELAY=<ms> holds every packet this copy sends that long (set half the ping wanted on each copy: the round trip
+   is both sides' delays), PWR_UDS_JITTER=<ms> adds up to that much more at random (the order kept, as the internet
+   mostly keeps it), PWR_UDS_LOSS=<percent> drops that share. The [net] line's ping includes it. ---- */
+typedef struct DelayPkt { struct DelayPkt *next; double due; struct sockaddr_in to; int len; uint8_t buf[]; } DelayPkt;
+static pthread_mutex_t DM = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t DC = PTHREAD_COND_INITIALIZER;
+static struct { volatile int on; int stop; double delay, jitter, loss, last_due; DelayPkt *head, *tail; pthread_t thread; uint32_t rng; uint32_t dropped; } dn;
+static uint32_t dn_rand(void) { dn.rng = dn.rng * 1664525u + 1013904223u; return dn.rng >> 8; }   /* (under DM) 24 bits */
+static void *delay_thread(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&DM);
+    for (;;) {
+        DelayPkt *p = dn.head;
+        if (!p) { if (dn.stop) break; pthread_cond_wait(&DC, &DM); continue; }
+        const double wait = p->due - now_s();
+        if (wait > 0 && !dn.stop) {   /* (a stop sends the rest at once: the BYEs) */
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            long long ns = (long long)ts.tv_nsec + (long long)(wait * 1e9);
+            ts.tv_sec += (time_t)(ns / 1000000000); ts.tv_nsec = (long)(ns % 1000000000);
+            pthread_cond_timedwait(&DC, &DM, &ts);
+            continue;
+        }
+        dn.head = p->next; if (!dn.head) dn.tail = NULL;
+        pthread_mutex_unlock(&DM);
+        if (u.sock != INVALID_SOCKET) sendto(u.sock, (const char *)p->buf, p->len, 0, (const struct sockaddr *)&p->to, sizeof p->to);
+        free(p);
+        pthread_mutex_lock(&DM);
+    }
+    pthread_mutex_unlock(&DM);
+    return NULL;
+}
+static void delay_send(const struct sockaddr_in *a, const uint8_t *buf, size_t len) {
+    pthread_mutex_lock(&DM);
+    if (dn.loss > 0 && dn_rand() % 100000 < (uint32_t)(dn.loss * 1000)) { dn.dropped++; pthread_mutex_unlock(&DM); return; }
+    DelayPkt *p = malloc(sizeof *p + len);
+    if (p) {
+        double due = now_s() + dn.delay + (dn.jitter > 0 ? dn.jitter * (dn_rand() & 0xFFFF) / 65535.0 : 0);
+        if (due < dn.last_due) due = dn.last_due;
+        dn.last_due = due;
+        p->next = NULL; p->due = due; p->to = *a; p->len = (int)len; memcpy(p->buf, buf, len);
+        if (dn.tail) dn.tail->next = p; else { dn.head = p; pthread_cond_signal(&DC); }
+        dn.tail = p;
+    }
+    pthread_mutex_unlock(&DM);
+}
+static void delay_start(void) {
+    const char *d = getenv("PWR_UDS_DELAY"), *j = getenv("PWR_UDS_JITTER"), *l = getenv("PWR_UDS_LOSS");
+    dn.delay = d ? atof(d) / 1000 : 0; dn.jitter = j ? atof(j) / 1000 : 0; dn.loss = l ? atof(l) : 0;
+    if (dn.delay < 0) dn.delay = 0;
+    if (dn.jitter < 0) dn.jitter = 0;
+    if (dn.loss < 0) dn.loss = 0;
+    if (dn.loss > 100) dn.loss = 100;
+    if (dn.delay <= 0 && dn.jitter <= 0 && dn.loss <= 0) return;
+    dn.rng = (uint32_t)getpid() * 2654435761u ^ (uint32_t)(now_s() * 1000);
+    dn.stop = 0; dn.dropped = 0; dn.last_due = 0;
+    if (pthread_create(&dn.thread, NULL, delay_thread, NULL) != 0) return;
+    dn.on = 1;
+    fprintf(stderr, "uds: test network: each packet sent waits %.0f ms (plus up to %.0f ms), %.1f %% dropped (PWR_UDS_DELAY, PWR_UDS_JITTER, PWR_UDS_LOSS)\n",
+            dn.delay * 1000, dn.jitter * 1000, dn.loss);
+}
+static void delay_stop(void) {
+    if (!dn.on) return;
+    pthread_mutex_lock(&DM); dn.stop = 1; pthread_cond_signal(&DC); pthread_mutex_unlock(&DM);
+    pthread_join(dn.thread, NULL);
+    dn.on = 0;
+}
+
 /* ---- sending ---- */
 static void send_to(const struct sockaddr_in *a, int type, const uint8_t *body, size_t len) {
     if (u.sock == INVALID_SOCKET) return;
     uint8_t buf[2048];
     if (len + 6 > sizeof buf) return;
     memcpy(buf, kMagic, 4); buf[4] = (uint8_t)type; buf[5] = 0; memcpy(buf + 6, body, len);
+    if (dn.on) { delay_send(a, buf, len + 6); return; }
     sendto(u.sock, (const char *)buf, (int)(len + 6), 0, (const struct sockaddr *)a, sizeof *a);
 }
 static size_t net_and_nodes(uint8_t *body) { memcpy(body, u.netinfo, NETINFO_SIZE); memcpy(body + NETINFO_SIZE, u.nodes, sizeof u.nodes); return NETINFO_SIZE + sizeof u.nodes; }
@@ -357,6 +428,7 @@ static void on_message(const struct sockaddr_in *from, const uint8_t *m, size_t 
     pthread_mutex_unlock(&U);
 }
 static void scan_send(void);
+static void host_announce(void);
 /* (under U) every 30 s while connected, a line a link: the game's packets and bytes each way, the round trip of the port's
    own pings (one a second; one without an answer is lost) */
 static void net_report(double secs, int host) {
@@ -372,6 +444,10 @@ static void net_report(double secs, int host) {
         else snprintf(ping, sizeof ping, "no pings answered (%u sent)", s->pings);
         fprintf(stderr, "uds: [net] %s %d (%s), the last %.0f s: sent %u packets (%.1f KB), received %u (%.1f KB); %s\n", host ? "player" : "host, node",
                 i + 1, name, secs, s->tx, s->tx_bytes / 1024.0, s->rx, s->rx_bytes / 1024.0, ping);
+    }
+    if (dn.on) {
+        pthread_mutex_lock(&DM); const uint32_t dropped = dn.dropped; dn.dropped = 0; pthread_mutex_unlock(&DM);
+        if (dn.loss > 0) fprintf(stderr, "uds: [net] test network: %u packets dropped\n", dropped);
     }
 }
 static void *net_thread(void *arg) {
@@ -403,6 +479,7 @@ static void *net_thread(void *arg) {
             if (t - u.host_seen > 6.0) lose_link("it stopped answering");
             else { uint8_t ping[10]; put16(ping, le16(u.status + 8)); memcpy(ping + 2, &t, sizeof t); send_to(&u.host, M_PING, ping, sizeof ping); u.ns[0].pings++; }
         }
+        if (st == US_HOST) host_announce();
         if (st == US_NOT_CONNECTED && u.last_scan > 0 && t - u.last_scan < 10.0) scan_send();   /* (the game's list kept fresh) */
         if (st != US_HOST && st != US_CLIENT && st != US_SPECTATOR) { memset(u.ns, 0, sizeof u.ns); u.ns_since = t; }
         else if (!u.ns_since) u.ns_since = t;
@@ -431,6 +508,7 @@ static void net_open(void) {
     }
     if (!u.port) { fprintf(stderr, "uds: ports %d..%d all taken: local play has no network\n", base, base + PORTS - 1); CLOSESOCK(u.sock); u.sock = INVALID_SOCKET; return; }
     u.running = 1;
+    delay_start();
     pthread_create(&u.thread, NULL, net_thread, NULL);
     fprintf(stderr, "uds: local play on UDP port %u (players on this network are found; others join by address)\n", u.port);
 }
@@ -438,6 +516,7 @@ static void net_close(void) {
     if (u.sock == INVALID_SOCKET || u.sock == 0) return;
     u.running = 0;
     pthread_join(u.thread, NULL);
+    delay_stop();
     CLOSESOCK(u.sock); u.sock = INVALID_SOCKET;
 }
 /* a scan's question: the local network, this computer, the join addresses */
@@ -464,6 +543,19 @@ static int local_broadcasts(uint32_t *out, int max) {
     freeifaddrs(ifs);
 #endif
     return n;
+}
+
+/* (under U, once a second while hosting) this network told of the game unasked, as a 3DS host beacons: a player whose own
+   searches never arrive here still finds it (2026-12-15: a Steam Deck's broadcasts never reached a Windows PC on the same
+   Wi-Fi, 0 of 140, while the PC's reached the Deck, 60 of 60; its joins then pressed Create). Each computer's first copy's
+   port only (46110): a few packets a second on the air */
+static void host_announce(void) {
+    uint8_t body[NETINFO_SIZE + sizeof u.nodes]; const size_t n = net_and_nodes(body);
+    const int base = getenv("PWR_UDS_PORT") && atoi(getenv("PWR_UDS_PORT")) > 0 ? atoi(getenv("PWR_UDS_PORT")) : BASE_PORT;
+    uint32_t bc[16]; const int nbc = local_broadcasts(bc, 16);
+    struct sockaddr_in a; memset(&a, 0, sizeof a); a.sin_family = AF_INET; a.sin_port = htons((uint16_t)base);
+    a.sin_addr.s_addr = htonl(INADDR_BROADCAST); send_to(&a, M_BEACON, body, n);   /* (its own copy comes back: ignored, its MAC) */
+    for (int i = 0; i < nbc; i++) { a.sin_addr.s_addr = bc[i]; send_to(&a, M_BEACON, body, n); }
 }
 
 /* a search: this computer's other copies, this network (each adapter's broadcast too), and the hosts named by the menu's
