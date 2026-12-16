@@ -173,7 +173,7 @@ folder they are in (a Checkpoint or JKSM backup, or the emulator's folder); your
 so you can drag the log in. Or open the Issues page yourself and pick **Bug report**: the form asks for what helps. Please check the open issues first, and report one problem per issue.
 What to have at hand:
 
-- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.1.0". A newer version may already
+- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.1". A newer version may already
   fix it: the Game tab offers updates.
 - **What happened and where**: the mission (or menu, Blast Ball, the launcher) and the moment, whether it happens
   every time, and how to get there. Online, say who hosted.
