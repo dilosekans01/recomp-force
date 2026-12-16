@@ -739,9 +739,24 @@ extern "C" int ff_top_hiding(void) {
 // over .3 s. MissionPanel finds it in the top screen's quads by its dark fill, however faint (it was taken from half its
 // opacity on, so the game's own showed until then): its movie is the one holding the players' names or the Hard Mode
 // toggle (-1: none), its box P; returns the fill's index, -1 while it is away.
+static int MissionPanel(const RfAnarkQuad* q, int n, int home, float P[4]);
 static int MissionHome(const RfAnarkQuad* q, int n) {
     for (int i = 0; i < n; i++)
         if (q[i].kind == 4 && (q[i].key == 0x1034B2D7u || q[i].key == 0xF88ECC5Bu || q[i].key == 0x671DFCE5u)) return q[i].layer & 15;
+    // (neither: a co-op squad's host chooses with no players' names yet and no Hard Mode toggle; 2026-12-15, the user's
+    // clip hosting an online room, the briefing left at the game's size and the missions over its text. Its movie then:
+    // the one whose fill, as MissionPanel finds it, holds one of its texts; not a message's, as the Hard Mode notice's box)
+    for (int m = 0; m < 16; m++) {
+        bool texts = false, message = false;
+        for (int i = 0; i < n; i++) if ((q[i].layer & 15) == m) { texts |= q[i].kind == 4; message |= (q[i].layer & RF_ANARK_TOP_MESSAGE) != 0; }
+        float P[4];
+        if (!texts || message || MissionPanel(q, n, m, P) < 0) continue;
+        for (int i = 0; i < n; i++) {
+            if ((q[i].layer & 15) != m || q[i].kind != 4) continue;
+            const float x = (q[i].bx[0] + q[i].bx[2]) * .5f, y = (q[i].by[0] + q[i].by[2]) * .5f;
+            if (x > P[0] && x < P[2] && y > P[1] && y < P[3]) return m;
+        }
+    }
     return -1;
 }
 static int MissionPanel(const RfAnarkQuad* q, int n, int home, float P[4]) {
@@ -1107,6 +1122,11 @@ static int EndUpdate(bool look) {
 // over it (src/rf/overlay.cpp DrawOnlineHelp), 2026-12-15
 static std::atomic<double> local_play_until{0.};
 extern "C" int ff_local_play_screen(void) { return NowS() < local_play_until.load(std::memory_order_relaxed) ? 1 : 0; }
+extern "C" int ff_menu_shown(void) { return menu_on_top.load(std::memory_order_relaxed) ? 1 : 0; }   // (the touch screen's menu drawn on the view)
+// (the online room's code at the view's top while this copy hosts, src/rf/overlay.cpp: its bottom, the view's fraction;
+// the mission select's briefing goes under it)
+static std::atomic<float> room_banner{0.f};
+extern "C" void ff_room_banner(float bottom) { room_banner.store(bottom, std::memory_order_relaxed); }
 extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
     top_allowed = false; paint_placed = false;
     struct Held {   // (at each return: a layout without those menus lets their state go)
@@ -2493,7 +2513,10 @@ static int TopLayout(RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* p
         const float left = 400.f * .21f, band = 240.f * .235f;
         const float f = std::clamp(std::min({1.3f, (400.f - 2.f * my - gy - left) / (pw * s), (band - mx) / ph}), .25f, 1.3f);
         pl->top = 1; pl->tsx = f; pl->tsy = s * f; pl->tdim_rgba[3] = 0.f; pl->tcards = 0;
-        pl->tx0 = static_cast<int>(std::lround(240.f - mx - P[2] * f));
+        // (its top under the room's code while this copy hosts an online room: 2026-12-15, the user: "you can keep the room
+        // code on top where it was"; the list below follows the briefing's bottom)
+        const float top = 240.f - std::max(mx, room_banner.load(std::memory_order_relaxed) * 240.f + mx * .5f);
+        pl->tx0 = static_cast<int>(std::lround(top - P[2] * f));
         pl->ty0 = static_cast<int>(std::lround((my + (400.f - left - gy)) * .5f - (P[1] + P[3]) * .5f * s * f));
         // (2026-12-08, the user's clip: "the mission description box at the top still doesn't fill that whole area": the
         // band is wider for its height than the panel, so its frame (its fill, its long bars, the title's bar) is widened
@@ -2563,7 +2586,7 @@ static int TopLayout(RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* p
             ldx = (mx - tx0) / f - l0; ldy = (400.f - my - ty0p) / (s * f) - l3;
             ms_lobby_w = my + lw_keep * s * f; ms_lobby_h = mx + lh_keep * f;
         } else { ms_lobby_w = 0.f; ms_lobby_h = 0.f; }
-        ms_brief_bottom = 240.f - mx - ph * f;   // (its usual bottom: the panel reopens for each mission, animating) ms_planet_top = O[2] > O[0] ? O[2] : otop; ms_planet_left = oleft;   // (O[2]: held, above)
+        ms_brief_bottom = top - ph * f;   // (its usual bottom: the panel reopens for each mission, animating) ms_planet_top = O[2] > O[0] ? O[2] : otop; ms_planet_left = oleft;   // (O[2]: held, above)
         int nr = 0;
         auto hide_place = [&](const float r[4]) { if (nr < 4) { for (int c = 0; c < 4; c++) hide_rects[nr][c].store(r[c], std::memory_order_relaxed); nr++; } };
         {   // (the first: the briefing's; none while it is away, but for a frame or two after, whose draws may still hold it)
