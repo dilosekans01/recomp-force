@@ -41,9 +41,10 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 - **Controls:** controllers play as a New 3DS does (the right stick aims); keyboard and mouse with mouse aim, as in a
   PC shooter; everything can be rebound (Controls tab); stick dead zones; the game's button prompts drawn for your
   device - Xbox, PlayStation, Nintendo or the keyboard - in the game's own font; a Nintendo menu layout option
-- **Online play** for Local Play: Blast Ball (and the campaign's co-op, see [Known issues](#known-issues)) over the
-  internet with a room code, through a private relay - no router setup, and no one sees anyone's address; players on
-  the same network find each other as on a 3DS
+- **Online play** for Local Play: Blast Ball and the campaign's co-op over the internet with a room code, through a
+  private relay - no router setup, and no one sees anyone's address; players on the same network find each other as
+  on a 3DS. For co-op, the host chooses a mission first: the room shows up for the others once the host is in the
+  lobby
 - **Texture packs:** the **Textures** tab downloads and installs AI-upscaled packs (2x and 4x) for you; packs of your
   own go in `user/mods/textures`
 - **Cheats** (Cheats tab): infinite health, infinite AUX ammo, mission time held at 0
@@ -51,13 +52,13 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 - **Save states** on a controller chord (Back + RB to save, Back + LB to load), quick save and load on the keyboard
 - **Bug reports from the game:** **Open the bug report form** (in the launcher and the game's menu) opens the form
   on [Issues](https://github.com/gminustwo/recomp-force/issues) and your logs folder, to drag the log in
+- **Discord status** (Game tab): your Discord profile shows what you are playing (in the menus, on a mission, Blast
+  Ball) and with how many players, through the Discord app on your computer
 - **In-place updates:** the launcher finds a new release and installs it where the program is, keeping your saves,
   settings, texture packs and the native code
 
 ## Known issues
 
-- **Campaign co-op over the internet:** the campaign's Online opens its co-op and a room code is made, and the joining
-  player's game receives the room, but the game does not list it yet. Blast Ball online works. Being looked into.
 - The macOS app is not notarized (see [Play](#play)).
 
 ## Play
@@ -173,7 +174,7 @@ folder they are in (a Checkpoint or JKSM backup, or the emulator's folder); your
 so you can drag the log in. Or open the Issues page yourself and pick **Bug report**: the form asks for what helps. Please check the open issues first, and report one problem per issue.
 What to have at hand:
 
-- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.1". A newer version may already
+- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.2". A newer version may already
   fix it: the Game tab offers updates.
 - **What happened and where**: the mission (or menu, Blast Ball, the launcher) and the moment, whether it happens
   every time, and how to get there. Online, say who hosted.

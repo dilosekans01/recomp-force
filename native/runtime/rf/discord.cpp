@@ -6,7 +6,9 @@
 //   - the launcher: "In the launcher"; it lets go while the game runs (rf_discord_hold), whose own connection shows it;
 //   - the game: the area, from the map package being loaded (layered_fs.cpp's "where:" lines: packs/maps/<scenario>/),
 //     named as the game names it on its pause map (its text table's GUI_AREA_* line), and the Metroids left (the
-//     items the touch screen's bar shows), with the time since the game started.
+//     items the touch screen's bar shows), with the time since the game started;
+//   - Federation Force (2026-12-16, the user: "add a discord rich presence ... into 0.0.2"): in the menus, on a mission
+//     or playing Blast Ball (ff_screen.cpp's), alone or with how many players, on this network or online (uds.c).
 // A connection lost or not there (Discord closed, not installed) is looked for again every 20 s. The log says when it
 // connects, what it shows and why it stopped; never the Discord account's name. The Android app has none of it.
 #include <algorithm>
@@ -293,7 +295,20 @@ struct Wanted {
     bool held = false;
     std::string scenario;      // the map folder last loaded ("" none yet)
     int metroids_left = -1;    // -1: not known
+    int ff_mode = 0;           // Federation Force: 0 the menus, 1 a mission, 2 Blast Ball's match
+    int players = 0;           // Federation Force: the players on its Local Play network (0: none)
+    bool online = false;       //   ... over the internet
 };
+
+// Federation Force's words: what the player is doing, and with whom
+void FfWords(const Wanted& w, std::string& details, std::string& state) {
+    details = w.ff_mode == 1 ? "On a mission" : w.ff_mode == 2 ? "Playing Blast Ball" : w.players ? "In the lobby" : "In the menus";
+    const std::string many = std::to_string(w.players) + " players";
+    if (w.players >= 2) state = (w.ff_mode == 1 ? (w.online ? "Co-op online, " : "Co-op, ") : (w.online ? "Online, " : "Local Play, ")) + many;
+    else if (w.players == 1) state = w.online ? "Online room open" : "Local Play, waiting for players";
+    else if (w.ff_mode == 1) state = "Solo";
+    else if (w.ff_mode == 2) state = "Solo Play";
+}
 
 std::mutex lock;
 std::condition_variable wake;
@@ -311,6 +326,8 @@ std::string Activity(const Wanted& w, std::string& said) {
     std::string details, state;
     if (w.launcher) {
         details = "In the launcher";
+    } else if (!g_samus_returns) {
+        FfWords(w, details, state);
     } else {
         const int area = AreaOf(w.scenario);
         if (area >= 0) {
@@ -353,6 +370,7 @@ void Work() {
     std::string shown;          // the activity sent last ("" none)
     bool told_missing = false, told_off = false, told_taken = false;
     int failures = 0;           // handshakes refused in a row (a wrong application ID: looked for less often)
+    static const bool dry = std::getenv("PWR_DISCORD_DRY") != nullptr;
     for (;;) {
         Wanted w;
         {
@@ -377,6 +395,12 @@ void Work() {
             continue;
         }
         told_off = false;
+        if (dry) {   // (PWR_DISCORD_DRY=1, a test: what would be shown, in the log; the Discord app left alone)
+            std::string said;
+            const std::string activity = Activity(w, said);
+            if (activity != shown) { shown = activity; std::fprintf(stderr, "discord: (a dry run) would show \"%s\"\n", said.c_str()); }
+            continue;
+        }
         if (!c.Open()) {
             if (now < next_try) continue;
             next_try = now + std::chrono::seconds(failures >= 3 ? 120 : 20);
@@ -462,6 +486,15 @@ void Change(const std::function<void(Wanted&)>& edit) {
 
 } // namespace
 
+// (the menu: its Discord switch only in a build with the project's Discord application)
+extern "C" int rf_discord_available(void) {
+#if defined(__ANDROID__)
+    return 0;
+#else
+    return *RF_DISCORD_APP_ID ? 1 : 0;
+#endif
+}
+
 extern "C" const char* rf_scenario_area(const char* scenario) {
     const int area = AreaOf(scenario ? scenario : "");
     return area < 0 ? nullptr : AreaNames[area];
@@ -498,7 +531,30 @@ extern "C" void rf_discord_scenario(const char* path) {
     });
 }
 
-extern "C" void rf_discord_tick(void) { if (!g_samus_returns) return;
+extern "C" int ff_in_mission(void);    // ff_screen.cpp
+extern "C" int ff_bb_match_up(void);
+extern "C" int uds_players(int* online);   // uds.c
+
+// Federation Force's: a mission or Blast Ball (its match screen seen while in it; a mission once 2 ticks went by
+// without it, so a match does not show as a mission first), and the network's players
+static void FfTick() {
+    static bool bb = false;
+    static int in_ticks = 0;
+    const bool in = ff_in_mission() != 0;
+    if (!in) { bb = false; in_ticks = 0; }
+    else { in_ticks++; if (ff_bb_match_up()) bb = true; }
+    int online = 0;
+    const int players = uds_players(&online);
+    std::scoped_lock hold{lock};
+    if (!started || wanted.launcher) return;
+    const int mode = !in ? 0 : bb ? 2 : in_ticks >= 2 ? 1 : wanted.ff_mode;
+    if (mode != wanted.ff_mode || players != wanted.players || (online != 0) != wanted.online) {
+        wanted.ff_mode = mode; wanted.players = players; wanted.online = online != 0;
+        wake.notify_one();
+    }
+}
+
+extern "C" void rf_discord_tick(void) { if (!g_samus_returns) { FfTick(); return; }
     {
         std::scoped_lock hold{lock};
         if (!started || wanted.launcher || AreaOf(wanted.scenario) < 0) return;

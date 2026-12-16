@@ -1128,9 +1128,20 @@ int main(int argc, char **argv) {
                 if (getenv("PWR_QUICK_LOAD_AT") && !quick_loaded && t - t0 >= atof(getenv("PWR_QUICK_LOAD_AT"))) {
                     extern void rf_state_quick_load(void); quick_loaded = 1; rf_state_quick_load();
                 }
-                static int quick_saved;   /* PWR_QUICK_SAVE_AT=<s>: a quick save at that run time (tests: a state at a spot reached) */
-                if (getenv("PWR_QUICK_SAVE_AT") && !quick_saved && t - t0 >= atof(getenv("PWR_QUICK_SAVE_AT"))) {
-                    extern void rf_state_quick_save(void); quick_saved = 1; rf_state_quick_save();
+                /* PWR_QUICK_SAVE_AT=<s>: a quick save at that run time (tests: a state at a spot reached); <s>,<s>,...: one at
+                   each, each as native-quick.state.t<s> (a two-copy test leaves a state at each screen it passes) */
+                static int quick_saves;
+                if (getenv("PWR_QUICK_SAVE_AT")) {
+                    const char *list = getenv("PWR_QUICK_SAVE_AT"), *p = list;
+                    for (int i = 0; p && *p; i++, p = strchr(p, ',') ? strchr(p, ',') + 1 : NULL) {
+                        if (i != quick_saves) continue;
+                        const double at = atof(p);
+                        if (t - t0 < at) break;
+                        extern void rf_state_quick_save(void); extern char rf_state_save_suffix[32];
+                        if (strchr(list, ',')) snprintf(rf_state_save_suffix, sizeof rf_state_save_suffix, "t%g", at);
+                        rf_state_quick_save(); rf_state_save_suffix[0] = 0; quick_saves++;
+                        break;
+                    }
                 }
                 if (getenv("PWR_TEST_CRASH") && t - t0 >= atof(getenv("PWR_TEST_CRASH"))) {   /* a crash on purpose at that run time: the crash report's test */
                     fprintf(stderr, "native: PWR_TEST_CRASH: crashing on purpose\n");
