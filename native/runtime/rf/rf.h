@@ -25,6 +25,11 @@ const char *rf_settings_player_name(void);
 /* local play over the internet: settings.ini [General] join_address, "host[:port],...": hosts a search asks besides this
    network's (the menu's Join address; uds.c) */
 void rf_settings_join_address(char *out, size_t size);
+/* online rooms (uds_online.c): settings.ini [General] online_mode (0 off, 1 direct first, 2 relay only), online_public
+   (this copy's rooms listed for everyone), room_code (a room to join; empty: the public rooms are shown) */
+int rf_settings_online_mode(void);
+int rf_settings_online_public(void);
+void rf_settings_room_code(char *out, size_t size);
 void rf_state_quick_save(void);             /* state.c: the settings' Quick save and Quick load (main thread) */
 void rf_state_quick_load(void);
 const char *rf_state_message(void);          /* state.c: "Saved", "Loaded"... once, for the screen */

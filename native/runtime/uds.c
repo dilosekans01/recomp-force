@@ -18,7 +18,10 @@
  * Settings: the menu's Join address (settings.ini [General] join_address, "host[:port],...": hosts over the internet; this
  * network's are found without it). Tests: PWR_UDS_PORT (the first port tried, 46110; the next free of 8 is taken, so
  * copies on one computer each get one), PWR_UDS_PEER (more join addresses), PWR_UDS_TRACE=1 (every call),
- * PWR_UDS_DELAY / PWR_UDS_JITTER / PWR_UDS_LOSS (internet distance on a home network: see "a test network" below). */
+ * PWR_UDS_DELAY / PWR_UDS_JITTER / PWR_UDS_LOSS (internet distance on a home network: see "a test network" below).
+ * Online rooms (uds_online.c, 2026-12-15): the same protocol between copies over the internet, through the room service
+ * and WebRTC, without port forwarding; each link is an address of its own (127.255.0.N port 0) that send_to hands to
+ * uds_online.c, whose messages come back through on_message as from that address. */
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -39,6 +42,7 @@ typedef int SOCKET;
 #include "kernel.h"
 #include "runtime.h"
 #include "rf/rf.h"
+#include "uds_online.h"
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -252,6 +256,7 @@ static void send_to(const struct sockaddr_in *a, int type, const uint8_t *body, 
     uint8_t buf[2048];
     if (len + 6 > sizeof buf) return;
     memcpy(buf, kMagic, 4); buf[4] = (uint8_t)type; buf[5] = 0; memcpy(buf + 6, body, len);
+    if (uo_send(a, buf, len + 6, type == M_DATA || type == M_PING || type == M_PONG)) return;   /* (an online link) */
     if (dn.on) { delay_send(a, buf, len + 6); return; }
     sendto(u.sock, (const char *)buf, (int)(len + 6), 0, (const struct sockaddr *)a, sizeof *a);
 }
@@ -323,6 +328,17 @@ static void deliver(uint16_t src, uint16_t dst, uint8_t channel, const uint8_t *
 }
 
 /* ---- the network thread: what comes in ---- */
+/* (under U) a host's network, as its beacon body says (NetworkInfo, then its nodes), from that address */
+static void beacon_store(const struct sockaddr_in *from, const uint8_t *b) {
+    if (!memcmp(b, u.mac, 6)) return;   /* (this copy's own) */
+    int k = 0;
+    while (k < u.nbeacons && memcmp(u.beacons[k].netinfo, b, 6)) k++;
+    /* (a host found on this network and online both: this network's way kept while it answers) */
+    if (k < u.nbeacons && uo_is_addr(from) && !uo_is_addr(&u.beacons[k].addr) && now_s() - u.beacons[k].at < 4.0) return;
+    if (k == u.nbeacons) { if (u.nbeacons < 8) u.nbeacons++; else k = 7; }
+    Beacon *e = &u.beacons[k];
+    e->addr = *from; memcpy(e->netinfo, b, NETINFO_SIZE); memcpy(e->nodes, b + NETINFO_SIZE, sizeof u.nodes); e->at = now_s();
+}
 static void on_message(const struct sockaddr_in *from, const uint8_t *m, size_t len) {
     if (len < 6 || memcmp(m, kMagic, 4)) return;
     const int type = m[4]; const uint8_t *b = m + 6; const size_t n = len - 6;
@@ -337,13 +353,7 @@ static void on_message(const struct sockaddr_in *from, const uint8_t *m, size_t 
         if (st == US_HOST) { uint8_t body[NETINFO_SIZE + sizeof u.nodes]; send_to(from, M_BEACON, body, net_and_nodes(body)); }
         break;
     case M_BEACON:
-        if (n >= NETINFO_SIZE + sizeof u.nodes && memcmp(b, u.mac, 6)) {
-            int k = 0;
-            while (k < u.nbeacons && memcmp(u.beacons[k].netinfo, b, 6)) k++;
-            if (k == u.nbeacons) { if (u.nbeacons < 8) u.nbeacons++; else k = 7; }
-            Beacon *e = &u.beacons[k];
-            e->addr = *from; memcpy(e->netinfo, b, NETINFO_SIZE); memcpy(e->nodes, b + NETINFO_SIZE, sizeof u.nodes); e->at = now_s();
-        }
+        if (n >= NETINFO_SIZE + sizeof u.nodes) beacon_store(from, b);
         break;
     case M_JOIN:
         if (st == US_HOST && n >= 7 + NODE_SIZE) {
@@ -442,8 +452,11 @@ static void net_report(double secs, int host) {
         char ping[96];
         if (s->rtt_n) snprintf(ping, sizeof ping, "ping %.1f ms (%.1f to %.1f), %u of %u answered", 1000 * s->rtt_sum / s->rtt_n, 1000 * s->rtt_min, 1000 * s->rtt_max, s->rtt_n, s->pings);
         else snprintf(ping, sizeof ping, "no pings answered (%u sent)", s->pings);
-        fprintf(stderr, "uds: [net] %s %d (%s), the last %.0f s: sent %u packets (%.1f KB), received %u (%.1f KB); %s\n", host ? "player" : "host, node",
-                i + 1, name, secs, s->tx, s->tx_bytes / 1024.0, s->rx, s->rx_bytes / 1024.0, ping);
+        char route[16] = "", via[32] = "";   /* (an online link: direct or through the relay) */
+        uo_route(host ? &u.peers[i] : &u.host, route, sizeof route);
+        if (route[0]) snprintf(via, sizeof via, "; online, %s", route);
+        fprintf(stderr, "uds: [net] %s %d (%s), the last %.0f s: sent %u packets (%.1f KB), received %u (%.1f KB); %s%s\n", host ? "player" : "host, node",
+                i + 1, name, secs, s->tx, s->tx_bytes / 1024.0, s->rx, s->rx_bytes / 1024.0, ping, via);
     }
     if (dn.on) {
         pthread_mutex_lock(&DM); const uint32_t dropped = dn.dropped; dn.dropped = 0; pthread_mutex_unlock(&DM);
@@ -453,14 +466,18 @@ static void net_report(double secs, int host) {
 static void *net_thread(void *arg) {
     (void)arg;
     double last_ping = 0;
+    const intptr_t wake = uo_wake_socket();   /* (online rooms' events: readable while some wait) */
     while (u.running) {
         fd_set rd; FD_ZERO(&rd); FD_SET(u.sock, &rd);
+        if (wake >= 0) FD_SET((SOCKET)wake, &rd);
         struct timeval tv = { 0, 100000 };
-        if (select((int)u.sock + 1, &rd, NULL, NULL, &tv) > 0) {
+        const int top = wake >= 0 && (SOCKET)wake > u.sock ? (int)wake : (int)u.sock;
+        if (select(top + 1, &rd, NULL, NULL, &tv) > 0 && FD_ISSET(u.sock, &rd)) {
             uint8_t buf[2048]; struct sockaddr_in from; socklen_t fl = sizeof from;
             const int got = (int)recvfrom(u.sock, (char *)buf, sizeof buf, 0, (struct sockaddr *)&from, &fl);
             if (got > 0) on_message(&from, buf, (size_t)got);
         }
+        uo_poll();
         const double t = now_s();
         if (t - last_ping < 1.0) continue;
         last_ping = t;
@@ -480,6 +497,11 @@ static void *net_thread(void *arg) {
             else { uint8_t ping[10]; put16(ping, le16(u.status + 8)); memcpy(ping + 2, &t, sizeof t); send_to(&u.host, M_PING, ping, sizeof ping); u.ns[0].pings++; }
         }
         if (st == US_HOST) host_announce();
+        {   /* the online room kept as the game's network is (uds_online.c) */
+            uint8_t body[NETINFO_SIZE + sizeof u.nodes]; const size_t n = st == US_HOST ? net_and_nodes(body) : 0;
+            const int joined = st == US_CLIENT || st == US_SPECTATOR || st == US_CONNECTING;
+            uo_tick(st == US_HOST, body, (int)n, u.netinfo[0x1C], u.netinfo[0x1D], joined ? &u.host : NULL);
+        }
         if (st == US_NOT_CONNECTED && u.last_scan > 0 && t - u.last_scan < 10.0) scan_send();   /* (the game's list kept fresh) */
         if (st != US_HOST && st != US_CLIENT && st != US_SPECTATOR) { memset(u.ns, 0, sizeof u.ns); u.ns_since = t; }
         else if (!u.ns_since) u.ns_since = t;
@@ -487,6 +509,25 @@ static void *net_thread(void *arg) {
         pthread_mutex_unlock(&U);
     }
     return NULL;
+}
+
+/* ---- online rooms (uds_online.c) ---- */
+void uds_online_deliver(const struct sockaddr_in *from, const uint8_t *buf, size_t n) { on_message(from, buf, n); }
+void uds_online_gone(const struct sockaddr_in *a, const char *why) {   /* a link's connection ended: its player left, or the host */
+    pthread_mutex_lock(&U);
+    const int st = st_get();
+    if (st == US_HOST) {
+        for (int i = 1; i < MAX_NODES; i++)
+            if (u.peer_seen[i] > 0 && !memcmp(&u.peers[i].sin_addr, &a->sin_addr, 4) && u.peers[i].sin_port == a->sin_port) {
+                u.peer_seen[i] = 0; st_node_removed(i + 1); host_tell_nodes(0);
+                fprintf(stderr, "uds: node %d left (%s)\n", i + 1, why);
+                signal_h(u.status_event);
+            }
+    } else if ((st == US_CLIENT || st == US_SPECTATOR || st == US_CONNECTING) && !memcmp(&u.host.sin_addr, &a->sin_addr, 4) && u.host.sin_port == a->sin_port) {
+        if (st == US_CONNECTING) { u.join_result = -2; fprintf(stderr, "uds: [net] the online room's connection failed (%s)\n", why); }
+        else lose_link(why);
+    }
+    pthread_mutex_unlock(&U);
 }
 
 /* ---- the socket ---- */
@@ -782,7 +823,13 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     case 0x0F: {   /* RecvBeaconBroadcastData(out size, .., MAC, .., wlan comm id, id, event, out buffer) */
         const uint32_t size = cmd[1], out = cmd[20];
-        pthread_mutex_lock(&U); scan_send(); u.last_scan = now_s(); pthread_mutex_unlock(&U);
+        pthread_mutex_lock(&U); scan_send(); u.last_scan = now_s();
+        {   /* the online rooms known (uds_online.c): beacons from their links' addresses */
+            static struct sockaddr_in ra[8]; static uint8_t ri[8][UO_INFO_MAX];
+            const int nr = uo_scan(ra, ri, 8);
+            for (int r = 0; r < nr; r++) beacon_store(&ra[r], ri[r]);
+        }
+        pthread_mutex_unlock(&U);
         wait_ms(150);   /* (time for the hosts' answers; a 3DS scan takes about that) */
         uint8_t mac[6]; memcpy(mac, &cmd[4], 6);
         const int any = !memcmp(mac, "\0\0\0\0\0\0", 6) || !memcmp(mac, "\xff\xff\xff\xff\xff\xff", 6);
@@ -844,9 +891,10 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
             uint8_t body[7 + NODE_SIZE]; memcpy(body, u.mac, 6); body[6] = type; memcpy(body + 7, u.self, NODE_SIZE);
             send_to(&u.host, M_JOIN, body, sizeof body);
         }
+        const int online = known && uo_is_addr(&u.host);   /* (an online room: its connection is made first, up to 20 s) */
         pthread_mutex_unlock(&U);
         int result = known ? 0 : -1;
-        for (int w = 0; known && w < 50 && !result; w++) {
+        for (int w = 0; known && w < (online ? 220 : 50) && !result; w++) {
             wait_ms(100);
             pthread_mutex_lock(&U); result = u.join_result;
             if (!result && w % 10 == 9) { uint8_t body[7 + NODE_SIZE]; memcpy(body, u.mac, 6); body[6] = type; memcpy(body + 7, u.self, NODE_SIZE); send_to(&u.host, M_JOIN, body, sizeof body); }
@@ -854,7 +902,8 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
         }
         if (result != 1) {
             pthread_mutex_lock(&U); if (st_get() == US_CONNECTING) st_set(US_NOT_CONNECTED, REASON_NONE); pthread_mutex_unlock(&U);
-            fprintf(stderr, "uds: joining the network %s\n", !known ? "failed (its host is not known)" : result < 0 ? "refused (it is full)" : "timed out");
+            fprintf(stderr, "uds: joining the network %s\n", !known ? "failed (its host is not known)" : result == -2 ? "failed (no connection to its host)" :
+                    result < 0 ? "refused (it is full)" : "timed out");
             reply(cmd, 1, RES_UDS_TIMEOUT); return;
         }
         reply(cmd, 1, RES_OK); return;

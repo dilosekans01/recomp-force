@@ -186,7 +186,7 @@ if (RF_OPENGL)
 endif()
 
 set(RF_NATIVE_SOURCES
-  runtime/main.c runtime/kernel.c runtime/services.c runtime/sysdata.c runtime/ir.c runtime/uds.c runtime/cpu_speed.c runtime/fs.c runtime/dump.c runtime/gsp.c runtime/pica.c runtime/video.c
+  runtime/main.c runtime/kernel.c runtime/services.c runtime/sysdata.c runtime/ir.c runtime/uds.c runtime/uds_online.c runtime/netrelay.cpp runtime/cpu_speed.c runtime/fs.c runtime/dump.c runtime/gsp.c runtime/pica.c runtime/video.c
   runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
   runtime/stubs.c runtime/interp.c runtime/interp_full.c runtime/dispatch.cpp runtime/state.c runtime/vk_push.c runtime/vk_rp.c runtime/vk_diag.c
   runtime/log.c
@@ -194,7 +194,7 @@ set(RF_NATIVE_SOURCES
   runtime/rf/textures.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../src/common/cityhash.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/rf/touch_nav.cpp
   runtime/rf/ini.cpp runtime/rf/user_move.cpp runtime/rf/mods.cpp runtime/rf/patch.cpp runtime/rf/layered_fs.cpp runtime/rf/overlay_host.cpp
-  runtime/rf/launcher.cpp runtime/rf/discord.cpp
+  runtime/rf/launcher.cpp runtime/rf/discord.cpp runtime/rf/pack_download.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/../src/rf/overlay.cpp
   ${SHO}/pica.vert.inc ${SHO}/pica_vs.vert.inc ${SHO}/pica.frag.inc
   ${SHO}/present.vert.inc ${SHO}/present.frag.inc
@@ -352,6 +352,22 @@ if (PNG_FOUND)
     target_link_libraries(recomp-force PRIVATE PNG::PNG)
 else()
     message(STATUS "recomp-force: no libpng, texture packs are left out")
+endif()
+# Online rooms (runtime/uds_online.c, netrelay.cpp): libdatachannel over Mbed TLS, static, built by
+# tools/build_netdeps.sh into RF_NETDEPS. Without them the program still builds: online play is left out (the menu says so).
+set(RF_NETDEPS "" CACHE PATH "tools/build_netdeps.sh's prefix: online rooms (empty: left out)")
+if(RF_NETDEPS AND EXISTS "${RF_NETDEPS}/lib/libdatachannel.a")
+  set_source_files_properties(runtime/netrelay.cpp PROPERTIES COMPILE_DEFINITIONS "NET_WEBRTC;RTC_STATIC"
+                              INCLUDE_DIRECTORIES "${RF_NETDEPS}/include")
+  set(RF_NET_LIBS ${RF_NETDEPS}/lib/libdatachannel.a ${RF_NETDEPS}/lib/libjuice.a ${RF_NETDEPS}/lib/libusrsctp.a
+                  ${RF_NETDEPS}/lib/libmbedtls.a ${RF_NETDEPS}/lib/libmbedx509.a ${RF_NETDEPS}/lib/libmbedcrypto.a)
+  if(WIN32)
+    list(APPEND RF_NET_LIBS ws2_32 iphlpapi bcrypt crypt32)
+  endif()
+  target_link_libraries(recomp-force PRIVATE ${RF_NET_LIBS})
+  message(STATUS "online rooms: yes (${RF_NETDEPS})")
+else()
+  message(STATUS "online rooms: no (no RF_NETDEPS: tools/build_netdeps.sh)")
 endif()
 if(WIN32)
   enable_language(RC)

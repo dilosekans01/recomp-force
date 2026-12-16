@@ -11,6 +11,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -21,6 +22,8 @@
 #include "rf/frame_rate.h"
 #include "rf/overlay.h"
 #include "rf/presentation.h"
+extern "C" int rf_packs_take_installed(void);   // pack_download.cpp
+extern "C" void rf_packs_download(int i);
 extern "C" {
 #include "input.h"   // the triggers as buttons (PAD_TRIGGER_*), their press point
 }
@@ -473,6 +476,8 @@ extern "C" void rf_overlay_start(int fullscreen, int resolution, int vsync, int 
     LoadControls();
     RefreshControls();
     RefreshMods();
+    // a test: PWR_TEST_PACK_DOWNLOAD=<n> downloads and installs offer n of the TEXTURES tab at once (pack_download.cpp)
+    if (const char* t = std::getenv("PWR_TEST_PACK_DOWNLOAD")) rf_packs_download(std::atoi(t));
     if (!launcher_mode) O().ShowStartupHint();
 }
 
@@ -880,5 +885,6 @@ extern "C" void rf_overlay_frame(void) {
             break;
         }
     }
+    if (rf_packs_take_installed()) RefreshMods();   // (a texture pack downloaded and installed: pack_download.cpp)
     PollModsScan();
 }

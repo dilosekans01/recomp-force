@@ -36,7 +36,9 @@ glslc="$(command -v glslc || true)"; glslang=
 [ -n "$glslc" ] || glslang="$(command -v glslangValidator || true)"
 [ -n "$glslc$glslang" ] || { echo "no glslc or glslangValidator" >&2; exit 1; }
 
-cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$min \
+netdeps="${RF_NETDEPS:-$HOME/recomp-force-netdeps}"   # online rooms' libraries (built there when missing)
+MACOS_MIN=$min JOBS="$jobs" bash "$root/tools/build_netdeps.sh" "$netdeps"
+cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DRF_NETDEPS="$netdeps" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DRF_SDL2_SOURCE="$RF_SDL2_SOURCE" -DRF_ZSTD_SOURCE="$RF_ZSTD_SOURCE" -DRF_PNG_SOURCE="$RF_PNG_SOURCE" \
       -DVulkan_LIBRARY="$mvk_lib" -DVulkan_INCLUDE_DIR="$mvk_include" -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
@@ -88,6 +90,7 @@ cp "$RF_PNG_SOURCE/LICENSE" "$c/Resources/doc/LICENSE-libpng.txt"
 cp "$RF_SDL2_SOURCE/LICENSE.txt" "$c/Resources/doc/LICENSE-SDL2.txt"
 cp "$MOLTENVK/LICENSE" "$c/Resources/doc/LICENSE-MoltenVK.txt"
 cp "$SHADERC_LICENSE" "$c/Resources/doc/LICENSE-shaderc.txt"
+for f in "$netdeps"/licenses/*; do cp "$f" "$c/Resources/doc/LICENSE-online-$(basename "$f")"; done   # online rooms' libraries
 # the icon: tools/package/recomp-force.png (512 x 512) at the sizes an .icns holds
 iconset="$build/recomp-force.iconset"
 rm -rf "$iconset"; mkdir -p "$iconset"

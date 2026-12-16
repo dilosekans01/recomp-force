@@ -85,6 +85,12 @@ def main():
     if 'libzstd.dll' in dlls:   # zstd (compressed game files), BSD: MSYS2 keeps its license beside the package's files
         shutil.copy2(MSYS / 'ucrt64/share/licenses/zstd/LICENSE', out / 'LICENSE-zstd.txt')
     shutil.copy2(MSYS / 'ucrt64/share/licenses/shaderc/LICENSE', out / 'LICENSE-shaderc.txt')   # Apache 2.0
+    # online rooms' libraries (tools/build_netdeps.sh, linked statically when the build had RF_NETDEPS)
+    cache = (build / 'CMakeCache.txt').read_text(errors='replace') if (build / 'CMakeCache.txt').is_file() else ''
+    m = re.search(r'^RF_NETDEPS:PATH=(.+)$', cache, re.M)
+    if m and (pathlib.Path(m.group(1).strip()) / 'licenses').is_dir():
+        for f in sorted((pathlib.Path(m.group(1).strip()) / 'licenses').iterdir()):
+            shutil.copy2(f, out / f'LICENSE-online-{f.name}')
 
     archive = ROOT / 'dist' / f'{name}.zip'
     if archive.exists():

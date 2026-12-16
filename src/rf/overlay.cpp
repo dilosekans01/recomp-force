@@ -29,6 +29,14 @@
 #include "rf/presentation.h"
 
 extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
+extern "C" int uds_online_available(void);     // online rooms (runtime/uds_online.c)
+extern "C" int uds_online_room(char* code, size_t n, int* players, int* max);
+extern "C" void uds_online_status(char* out, size_t n);
+extern "C" int rf_packs_offer_count(void);       // texture packs to download (runtime/rf/pack_download.cpp)
+extern "C" int rf_packs_offer(int i, const char** name, const char** note, double* mb, int* installed);
+extern "C" int rf_packs_state(int* index, float* progress, char* msg, size_t n);
+extern "C" void rf_packs_download(int i);
+extern "C" void rf_packs_cancel(void);
 extern "C" void rf_cpu_speed_apply(int on);
 namespace MSR {
 namespace {
@@ -497,6 +505,15 @@ int LimitName(ImGuiInputTextCallbackData* d) {
         }
     }
     return 0;
+}
+
+/// After a text field: the menu's choose button (A / Cross, as given to ImGui) types in it when it is reached, as Enter
+/// and a click do. ImGui itself starts typing from a pad only with its "input" button (the top face one), which these
+/// menus never use or show: a Steam Deck's keyboard never came up (2026-12-15, the user: "the ip address line have no
+/// text box that brings up the keyboard"). The field takes the keyboard focus next frame (text input starts then).
+void ChooseToType() {
+    const ImGuiKey choose = ImGui::GetIO().ConfigNavSwapGamepadButtons ? ImGuiKey_GamepadFaceRight : ImGuiKey_GamepadFaceDown;
+    if (ImGui::IsItemFocused() && !ImGui::IsItemActive() && ImGui::IsKeyPressed(choose, false)) ImGui::SetKeyboardFocusHere(-1);
 }
 
 /// Explanatory text, dimmed and wrapped to the width available.
@@ -1587,7 +1604,26 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
     if (snapshot.dump && !snapshot.dump_folder.empty()) {
         std::snprintf(dump_note, sizeof(dump_note), "%u textures dumped so far, as the game draws them.", snapshot.dumped);
     }
-    const float footer =
+    // recomp-force (2026-12-15): the project's AI upscales of the game's textures, downloaded and installed from here
+    // (runtime/rf/pack_download.cpp): a button each below the list, a progress bar and Cancel while one comes
+    const int offers = rf_packs_offer_count();
+    int dl_active = -1;
+    float dl_progress = 0.f;
+    char dl_message[200] = "";
+    const int dl_stage = offers > 0 ? rf_packs_state(&dl_active, &dl_progress, dl_message, sizeof dl_message) : 0;
+    const char* const dl_intro = "Download a texture pack: the game's own textures upscaled with AI, installed here in one step.";
+    float dl_height = 0.f;
+    if (offers > 0) {
+        dl_height += NoteHeight(dl_intro) + ImGui::GetStyle().ItemSpacing.y;
+        for (int i = 0; i < offers; ++i) {
+            const char *name = "", *note = "";
+            double mb = 0.;
+            int installed = 0;
+            if (rf_packs_offer(i, &name, &note, &mb, &installed)) dl_height += ImGui::GetFrameHeightWithSpacing() + NoteHeight(note);
+        }
+        if (!dl_stage && dl_message[0]) dl_height += NoteHeight(dl_message);
+    }
+    const float footer = dl_height +
 #ifdef __ANDROID__
         ImGui::GetFrameHeightWithSpacing() * 3.f + (*dump_note ? NoteHeight(dump_note) : 0.f) +
 #else
@@ -1605,6 +1641,37 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
                                   OverlayAction::Kind::TexturePackUp,
                                   OverlayAction::Kind::TexturePackDown, default_focus);
     ImGui::EndChild();
+    if (offers > 0) {
+        ImGui::Spacing();
+        Note(dl_intro);
+        for (int i = 0; i < offers; ++i) {
+            const char *name = "", *note = "";
+            double mb = 0.;
+            int installed = 0;
+            if (!rf_packs_offer(i, &name, &note, &mb, &installed)) continue;
+            ImGui::PushID(i);
+            if (dl_stage && dl_active == i) {
+                static const char* const what[] = {"", "Downloading", "Checking", "Unpacking"};
+                char text[160];
+                if (dl_progress >= 0.f) std::snprintf(text, sizeof text, "%s %s: %.0f%%", what[dl_stage & 3], name, dl_progress * 100.f);
+                else std::snprintf(text, sizeof text, "%s %s...", what[dl_stage & 3], name);
+                const float cancel_w = ImGui::CalcTextSize("Cancel").x + ImGui::GetStyle().FramePadding.x * 4.f;
+                ImGui::ProgressBar(dl_progress >= 0.f ? dl_progress : 0.f, {-cancel_w, 0.f}, text);
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel", {-FLT_MIN, 0.f})) rf_packs_cancel();
+            } else {
+                char label[200];
+                if (installed) std::snprintf(label, sizeof label, "%s: installed (download again, %.0f MB)", name, mb);
+                else std::snprintf(label, sizeof label, "Download %s (%.0f MB)", name, mb);
+                ImGui::BeginDisabled(dl_stage != 0);
+                if (ImGui::Button(label, {-FLT_MIN, 0.f})) rf_packs_download(i);
+                ImGui::EndDisabled();
+            }
+            Note(note);
+            ImGui::PopID();
+        }
+        if (!dl_stage && dl_message[0]) Note(dl_message);
+    }
 
 #ifndef __ANDROID__   // recomp-force's Android app: the folder above, reached from a PC over USB
     if (ImGui::Button("Open the texture packs folder", {-FLT_MIN, 0.f})) {
@@ -1850,7 +1917,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 static bool editing = false;
                 if (!editing) std::snprintf(name, sizeof name, "%s", p.player_name.c_str());
                 row("Player name");
-                ImGui::InputTextWithHint("##playername", "Player", name, sizeof name, ImGuiInputTextFlags_CallbackEdit, LimitName);
+                ImGui::InputTextWithHint("##playername", "Player", name, sizeof name, ImGuiInputTextFlags_CallbackEdit, LimitName); ChooseToType();
                 {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
                     static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
                     static int was = -1;
@@ -1878,7 +1945,14 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 static bool editing = false;
                 if (!editing) std::snprintf(addr, sizeof addr, "%s", p.join_address.c_str());
                 row("Join address");
-                ImGui::InputTextWithHint("##joinaddress", "the host's address", addr, sizeof addr);
+                ImGui::InputTextWithHint("##joinaddress", "the host's address", addr, sizeof addr); ChooseToType();
+                {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
+                    static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
+                    static int was = -1;
+                    const int now = ImGui::IsItemActive() ? 2 : ImGui::IsItemFocused() ? 1 : 0;
+                    if (trace && now != was) std::fprintf(stderr, "overlay: the join address field %s\n", now == 2 ? "typed in" : now ? "reached" : "left");
+                    was = now;
+                }
                 editing = ImGui::IsItemActive();
                 if (ImGui::IsItemDeactivated()) {
                     std::string typed = addr;
@@ -1892,6 +1966,51 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 Note("Local play finds the players on this network by itself. To join one over the internet, type the "
                      "host's address here (several: separate them with commas), then refresh the game list. The host's "
                      "router must forward UDP port 46110 to the host's computer.");
+            }
+            {   // Online rooms (2026-12-15, runtime/uds_online.c): local play over the internet through the port's room
+                // service, no router setup; the code field is typed as the name is
+                static const char* const modes[] = {"Off: this network only", "On: direct first, else the relay",
+                                                    "On: only through the relay"};
+                row("Online play");
+                if (ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
+                if (!uds_online_available()) Note("This build has no online play.");
+                else Note("Local play over the internet with no router setup. A game you host gets a room code to give "
+                          "your friends. Direct first connects players straight to each other when it can (they can then "
+                          "see each other's IP address), else through Cloudflare's relay. Only through the relay keeps "
+                          "everyone's address private and may add a little ping.");
+                if (p.online_mode && uds_online_available()) {
+                    static char code[16];
+                    static bool editing = false;
+                    if (!editing) std::snprintf(code, sizeof code, "%s", p.room_code.c_str());
+                    row("Room code");
+                    ImGui::InputTextWithHint("##roomcode", "a friend's room code", code, sizeof code, ImGuiInputTextFlags_CharsUppercase); ChooseToType();
+                    editing = ImGui::IsItemActive();
+                    if (ImGui::IsItemDeactivated()) {
+                        std::string typed;
+                        for (const char* c = code; *c; ++c)
+                            if ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z')) typed += *c;
+                        if (typed != p.room_code) {
+                            p.room_code = typed;
+                            player_changed = true;
+                        }
+                    }
+                    Note("To join a friend's room, type the code their menu shows, then refresh the game's Local Play "
+                         "list: the room shows up there. Leave it empty to see the public rooms instead.");
+                    row("Public rooms");
+                    player_changed |= OnOff("List the games I host for everyone##onlinepublic", &p.online_public);
+                    Note("On: the games you host show up in every player's Local Play list. Off: only players with the "
+                         "code can join.");
+                    char room[8] = "";
+                    int players = 0, max = 0;
+                    if (uds_online_room(room, sizeof room, &players, &max)) {
+                        row("Your room");
+                        ImGui::Text("%s   (%d of %d players)", room, players, max);
+                        Note("Give this code to the friends you want to play with.");
+                    }
+                    char status[96] = "";
+                    uds_online_status(status, sizeof status);
+                    if (status[0]) Note((std::string("The room service: ") + status + ".").c_str());
+                }
             }
             row("Volume");
             emulator_changed |= ImGui::SliderInt("##volume", &e.volume, 0, 100, "%d%%");
@@ -2484,7 +2603,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
     const float browse = l.can_browse ? ImGui::CalcTextSize("Browse...").x + style.FramePadding.x * 2.f : 0.f;
     ImGui::SetNextItemWidth(l.can_browse ? -(browse + style.ItemSpacing.x) : -FLT_MIN);
     ImGui::InputTextWithHint("##game", "Federation Force (USA), a decrypted .3ds, .cci, .cxi or .zcci", game_input.data(),
-                             game_input.size());
+                             game_input.size()); ChooseToType();
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         Act(OverlayAction::Kind::LauncherGame, 0, game_input.data());
     }
@@ -2882,26 +3001,26 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
     Section("THE PROBLEM");
     Label("Title", label_width);
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##reporttitle", "Short: what went wrong, and where", report_title.data(), report_title.size());
+    ImGui::InputTextWithHint("##reporttitle", "Short: what went wrong, and where", report_title.data(), report_title.size()); ChooseToType();
     keep(typed[0], report_title.data(), report_title.size());
     Label("What happened?", label_width);
-    ImGui::InputTextMultiline("##reportwhat", report_what.data(), report_what.size(), {-FLT_MIN, line * 4.5f});
+    ImGui::InputTextMultiline("##reportwhat", report_what.data(), report_what.size(), {-FLT_MIN, line * 4.5f}); ChooseToType();
     keep(typed[1], report_what.data(), report_what.size());
     note_under("What you saw or heard, and what you expected instead.");
     Label("Where, and how to make it happen", label_width);
-    ImGui::InputTextMultiline("##reportwhere", report_where.data(), report_where.size(), {-FLT_MIN, line * 4.5f});
+    ImGui::InputTextMultiline("##reportwhere", report_where.data(), report_where.size(), {-FLT_MIN, line * 4.5f}); ChooseToType();
     keep(typed[2], report_where.data(), report_where.size());
     note_under("The area (or a menu, a cutscene, the launcher) and the moment. Does it happen every time? The steps to "
                "get there help a lot.");
     Section("IF YOU CAN");
     Label("Your setup", label_width);
-    ImGui::InputTextMultiline("##reportsetup", report_setup.data(), report_setup.size(), {-FLT_MIN, line * 3.f});
+    ImGui::InputTextMultiline("##reportsetup", report_setup.data(), report_setup.size(), {-FLT_MIN, line * 3.f}); ChooseToType();
     keep(typed[3], report_setup.data(), report_setup.size());
     note_under("Your controller and whether you start recomp-force through Steam, your display and aspect ratio, the frame "
                "rate, texture packs or game mods. Your PC, graphics, controllers and settings are in the log already.");
     Label("Screenshots or video", label_width);
     ImGui::SetNextItemWidth(-FLT_MIN);
-    ImGui::InputTextWithHint("##reportmedia", "Links to them", report_media.data(), report_media.size());
+    ImGui::InputTextWithHint("##reportmedia", "Links to them", report_media.data(), report_media.size()); ChooseToType();
     keep(typed[4], report_media.data(), report_media.size());
     note_under("Or add them on the issue's page once it is sent.");
 
