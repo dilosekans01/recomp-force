@@ -720,12 +720,16 @@ static std::atomic<double> hide_until{0.};
 static std::atomic<float> hide_rects[4][4];
 static std::atomic<int> hide_nrect{0};
 static std::atomic<bool> hide_all{false};   // (under a dialog: all the top screen's 2D)
+// (the port's Online on its way to Local Play (GoLocalStep): all the top screen's 2D left out till then, else Local
+// Play's description showed for a moment as the game's cursor went over its tile, 2026-12-15)
+static std::atomic<double> going_until{0.};
 static std::atomic<double> end_results_until{0.}, end_mods_until{0.};   // (a mission's end, further down: EndUpdate)
 static std::atomic<int> end_names{0};
 static std::atomic<double> panel_until{0.};   // (a framed panel's movie left out, TopLayout: its glow too, which outlasts it)
 extern "C" int ff_top_glow_hidden(void) { return NowS() < panel_until.load(std::memory_order_relaxed) ? 1 : 0; }
 extern "C" int ff_top_hiding(void) {
     const double now = NowS();   // (a mission's end too: its MODs' box moved, the name beside it left out, the band cut)
+    if (now < going_until.load(std::memory_order_relaxed)) return 1;
     if (now < end_mods_until.load(std::memory_order_relaxed) || now < end_results_until.load(std::memory_order_relaxed) || end_names.load(std::memory_order_relaxed)) return 1;
     return now <= hide_until.load(std::memory_order_relaxed) &&
            (hide_all.load(std::memory_order_relaxed) || hide_n.load(std::memory_order_relaxed) || hide_nrect.load(std::memory_order_relaxed)) ? 1 : 0;
@@ -767,6 +771,7 @@ static void MissionPanelLook() {
 }
 extern "C" int ff_top_place_hidden(float bx, float by) {
     MissionPanelLook();
+    if (NowS() < going_until.load(std::memory_order_relaxed)) return 1;
     const int nr = hide_nrect.load(std::memory_order_relaxed);
     if (NowS() > hide_until.load(std::memory_order_relaxed)) return 0;
     if (hide_all.load(std::memory_order_relaxed)) return 1;
@@ -778,6 +783,7 @@ extern "C" int ff_top_place_hidden(float bx, float by) {
     return 0;
 }
 extern "C" int ff_top_draw_hidden(uint32_t tex) {
+    if (NowS() < going_until.load(std::memory_order_relaxed)) return 1;
     const int n = hide_n.load(std::memory_order_relaxed);
     if (NowS() > hide_until.load(std::memory_order_relaxed)) return 0;
     if (hide_all.load(std::memory_order_relaxed)) return 1;
@@ -848,6 +854,14 @@ static std::atomic<double> lobby_until{0.};
 // Practice; 10..13 on its second menu; -1 not known), until then
 static std::atomic<int> blast_at{-1};
 static std::atomic<double> blast_until{0.};
+static std::atomic<int> camp_at{-1};          // (the campaign's choice of play: 0 Solo Play, 1 Local Play, 2 Online)
+static std::atomic<double> online_click{0.};  // (a click on the port's Online, Blast Ball's or the campaign's: when; ff_panel_touch)
+// (Blast Ball's menus and the campaign's choice of play hold their state (the cursor, the click regions) until a layout
+// without them: the layout runs only as the game gives a new picture of its touch screen, and that came 4 or 6 times a
+// second for seconds at a time on the campaign's (2026-12-15, a click on Online found its regions gone after .3 s))
+constexpr double kHeld = 1e6;
+static std::atomic<bool> held_ran{false};
+static std::atomic<double> camp_until{0.};
 static thread_local bool top_allowed;
 static thread_local float menu_box[4];
 // Its pictures as placed (RfOverlayMove's and RfOverlayPlace's parts), for a framed panel's card (TopLayout): what it must
@@ -1095,6 +1109,14 @@ static std::atomic<double> local_play_until{0.};
 extern "C" int ff_local_play_screen(void) { return NowS() < local_play_until.load(std::memory_order_relaxed) ? 1 : 0; }
 extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
     top_allowed = false; paint_placed = false;
+    struct Held {   // (at each return: a layout without those menus lets their state go)
+        Held() { held_ran.store(false, std::memory_order_relaxed); }
+        ~Held() {
+            if (held_ran.load(std::memory_order_relaxed)) return;
+            const double far = NowS() + 100.;
+            for (std::atomic<double>* u : {&camp_until, &blast_until, &lobby_until}) if (u->load(std::memory_order_relaxed) > far) u->store(0., std::memory_order_relaxed);
+        }
+    } held;
     for (int i = 0; i < n; i++)
         if (q[i].kind == 4 && q[i].key == 0x11490A00u) { local_play_until.store(NowS() + .25, std::memory_order_relaxed); break; }
     if (menu_on_top.load(std::memory_order_relaxed)) { const int won = EndPanels(q, n, mv, pl); if (won >= 0) return won; }
@@ -2965,8 +2987,6 @@ static bool ArtBox(const RfAnarkQuad& q, float b[4]) {
     return true;
 }
 static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
-    pl->dialog = 0;
-    side_placed = false;
     // The file select: the movie holding the "Reset Blacklist" text (its string key, in any language), without the button
     // holding it (2026-11-24, the user: "the blacklist is still there"); not the other movies (the background's scan lines
     // and panels, the footer of button hints, the vignette). Other menus: still the game's draws (ff_overlay_layout).
@@ -3469,6 +3489,44 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             return 1;
         }
     }
+    // The campaign's choice of play (2026-12-15, the user: "in the campaign remove the local play button and have the online
+    // button work as local play", "to be clear on campaign it is co-op on the campaign"): Solo Play and Online side by
+    // side where the game has its three tiles, Local Play's left out; Online opens Local Play's co-op, where the port's
+    // online rooms are: its place clicks Local Play's middle, its A taps it (ff_menu_input), as Blast Ball's Online
+    {
+        constexpr uint32_t kSolo = 0xFED6B52Du, kLocal = 0xD48BE3DBu, kOnline = 0x6B322A9Fu;
+        uint32_t tile[3] = {}; int at = -1;
+        for (int i = 0; i < n; i++) {
+            if (!mv[i].keep || q[i].kind != 4) continue;
+            const int c = q[i].key == kSolo ? 0 : q[i].key == kLocal ? 1 : q[i].key == kOnline ? 2 : -1;
+            if (c < 0) continue;
+            tile[c] = q[i].button;
+            if (q[i].rgba[0] > .85f && q[i].rgba[3] > .95f) at = c;   // (the chosen one's text: white and opaque)
+        }
+        if (dialog_layer < 0 && tile[0] && tile[1] && tile[2]) {
+            // (the tiles' art across, in from the touch screen's right: Solo Play 231..293, Local Play 96..228, Online
+            // 30..92, 53..185 up; the two kept each go 67.5 toward the middle, the game's gap of 4 between them)
+            constexpr float kMove = 67.5f;
+            for (int i = 0; i < n; i++) {
+                if (!mv[i].keep || !q[i].button) continue;
+                if (q[i].button == tile[1]) mv[i].keep = 0;
+                else if (q[i].button == tile[0]) mv[i].dy -= kMove;
+                else if (q[i].button == tile[2]) mv[i].dy += kMove;
+            }
+            // (a click on Solo Play goes where the game has it; on Online, the port's: ff_menu_input opens Local Play)
+            const float reg[2][9] = {{53.f, 231.f - kMove, 185.f, 293.f - kMove, 0.f, 0.f, 1.f, 0.f, -kMove},
+                                     {53.f, 30.f + kMove, 185.f, 92.f + kMove, 0.f, 0.f, -1.f, 0.f, 0.f}};
+            for (int r = 0; r < 2; r++) for (int c = 0; c < 9; c++) lobby_reg[r][c].store(reg[r][c], std::memory_order_relaxed);
+            lobby_nreg.store(2, std::memory_order_relaxed);
+            const double now = NowS();
+            lobby_until.store(now + kHeld, std::memory_order_relaxed);
+            if (at >= 0) camp_at.store(at, std::memory_order_relaxed);
+            camp_until.store(now + kHeld, std::memory_order_relaxed);
+            held_ran.store(true, std::memory_order_relaxed);
+            static bool told;
+            if (!told) { told = true; std::fprintf(stderr, "menu: the campaign's choice of play: Solo Play and Online (Online opens Local Play's co-op)\n"); }
+        }
+    }
     // Blast Ball's screens (2026-12-13, the user: "move the ratings section from the top section up and shove in the BLAST
     // BALL with customize and pracitve across the bottom of the screen"): the touch screen's buttons in a row at the view's
     // bottom, above them the top screen's box (the player's rating and scores) with the choice's description under it,
@@ -3532,9 +3590,7 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
                 if (!button[c]) continue;
                 for (int i = 0; i < n; i++) if (mv[i].keep && q[i].button == button[c]) { mv[i].dx += dx; mv[i].dy += dy; }
                 float reg[9] = {piece[c].up - piece[c].tall * .5f + dx, piece[c].in - piece[c].wide * .5f + dy, piece[c].up + piece[c].tall * .5f + dx, piece[c].in + piece[c].wide * .5f + dy, 0.f, 0.f, 1.f, dx, dy};
-                if (menu == 2 && c == 3) {   // (Online's place: a click there is one on Local Play's middle)
-                    reg[4] = piece[1].up; reg[5] = piece[1].in; reg[6] = 1e6f; reg[7] = reg[8] = 0.f;
-                }
+                if (menu == 2 && c == 3) reg[6] = -1.f;   // (Online's place: the port's Online, ff_menu_input opens Local Play)
                 for (int r = 0; r < 9; r++) lobby_reg[regions][r].store(reg[r], std::memory_order_relaxed);
                 regions++;
             }
@@ -3544,9 +3600,10 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
                 for (int i = 0; i < n; i++) if (mv[i].keep && q[i].button == first[0]) { mv[i].dx += dx; mv[i].dy += dy; }
             }
             lobby_nreg.store(regions, std::memory_order_relaxed);
-            lobby_until.store(now + .3, std::memory_order_relaxed);
+            lobby_until.store(now + kHeld, std::memory_order_relaxed);
             if (at >= 0 || menu != was_menu) blast_at.store((at >= 10) == (menu == 2) ? at : -1, std::memory_order_relaxed);
-            blast_until.store(now + .3, std::memory_order_relaxed);
+            blast_until.store(now + kHeld, std::memory_order_relaxed);
+            held_ran.store(true, std::memory_order_relaxed);
             pl->sx = sb; pl->sy = sb / k; pl->x0 = pl->y0 = 0.f;
             // (a choice made or the screen left, the game closes the box and leaves the buttons until the next screen, over
             // a black one by then: they go with the box)
@@ -4001,7 +4058,13 @@ extern "C" int ff_panel_touch(float wx, float wy, float ww, float wh, int* tx, i
         const int nr = std::min(8, lobby_nreg.load(std::memory_order_relaxed));
         for (int r = 0; r < nr; r++) {
             float v[9]; for (int c = 0; c < 9; c++) v[c] = lobby_reg[r][c].load(std::memory_order_relaxed);
-            if (bx < v[0] || bx > v[2] || by < v[1] || by > v[3] || !(v[6] > 0.f)) continue;
+            if (bx < v[0] || bx > v[2] || by < v[1] || by > v[3]) continue;
+            if (v[6] < 0.f) {   // (the port's Online: ff_menu_input opens Local Play)
+                const double was = online_click.exchange(NowS(), std::memory_order_relaxed);
+                if (NowS() - was > .5) std::fprintf(stderr, "menu: the port's Online clicked\n");
+                *tx = *ty = -1; return 1;
+            }
+            if (!(v[6] > 0.f)) continue;
             const float ox = v[4] + (bx - v[7] - v[4]) / v[6], oy = v[5] + (by - v[8] - v[5]) / v[6];   // (back through the move and the scale)
             *tx = static_cast<int>(320.f - oy); *ty = static_cast<int>(240.f - ox);
             return 1;
@@ -4184,6 +4247,47 @@ extern "C" void ff_patches_frame(void);
 // The main menu's input without its Manual (rf.h): down does nothing from Customize or Controls (the tiles above it), a
 // touch on its place does nothing, and should the Manual be chosen anyway (the game's own memory of the last tile), up
 // takes the cursor back off it (pressed for 3 updates, let go for 6, so the game sees a new press)
+// The port's Online (Blast Ball's second menu, the campaign's choice of play) opens Local Play, whose tile is not shown:
+// the game's cursor steered onto it by presses of the port's own (one 50 ms press each 120 ms), then A pressed there (4
+// polls, let go 4). A touch on Local Play's tile only chose it (2026-12-15: a quick A or a click stayed on the menu), as a
+// touch on a tile not chosen does. While it goes the player's moves and A are not the game's, nor A after it until let go
+// (else it would press the next screen's first button).
+struct GoLocal { int phase = -1; double since = 0., pulse = 0., pressed = 0.; bool swallow = false; };
+// (shown: the menu still there; gone, a press of A begun is finished and the steering given up)
+static bool GoLocalStep(GoLocal& g, uint32_t* buttons, int at, int target, const char* what, bool shown = true) {
+    constexpr uint32_t kA = 1u, kRight = 1u << 4, kLeft = 1u << 5;
+    constexpr uint32_t moves = kRight | kLeft | 1u << 6 | 1u << 7 | 1u << 28 | 1u << 29 | 1u << 30 | 1u << 31;
+    const double t = NowS();
+    if (g.swallow) { if (*buttons & kA) *buttons &= ~kA; else g.swallow = false; }
+    if (g.phase < 0) return false;
+    if (!shown) { g.phase = -1; g.swallow = true; return false; }   // (the menu gone: its A taken, or left)
+    *buttons &= ~(moves | kA);
+    going_until.store(std::max(going_until.load(std::memory_order_relaxed), t + .4), std::memory_order_relaxed);
+    if (g.phase == 0) {
+        if (t - g.since > 1.5) { g.phase = -1; std::fprintf(stderr, "menu: %s: Local Play not reached, left as it is\n", what); return true; }
+        if (at != target) {
+            if (t - g.pulse > .12) g.pulse = t;
+            if (t - g.pulse < .05) *buttons |= at > target ? kLeft : kRight;
+            return true;
+        }
+        g.phase = 1; g.pressed = t;
+    }
+    if (t - g.pressed < .07) *buttons |= kA;   // (A held 70 ms, then let go)
+    else if (t - g.pressed > .5) { g.phase = -1; g.swallow = true; }
+    return true;
+}
+// (a click on the port's Online not yet taken: taken once, within 1.5 s, by the menu showing then; the game's next look at
+// its buttons can come half a second after a click when its frames are slow)
+static bool OnlineClicked() {
+    double c = online_click.load(std::memory_order_relaxed);
+    return c > 0. && NowS() - c < 1.5 && online_click.compare_exchange_strong(c, 0., std::memory_order_relaxed);
+}
+static void GoLocalStart(GoLocal& g, uint32_t* buttons, const char* what) {
+    g.phase = 0; g.since = NowS(); g.pulse = 0.; g.swallow = true;
+    going_until.store(g.since + .6, std::memory_order_relaxed);
+    *buttons &= ~1u;
+    std::fprintf(stderr, "menu: %s Online chosen: Local Play (the port's online play)\n", what);
+}
 extern "C" void ff_menu_input(uint32_t* buttons, int* cy, int* touch, int* tx_io, int* ty_io) {
     const int tx = *tx_io, ty = *ty_io;
     {   // The loadout's MODs (X), Messages (L) and READY (R) (2026-12-10; rf.h RF_ANARK_KEY_LOADOUT_*): the game has no button
@@ -4231,38 +4335,62 @@ extern "C" void ff_menu_input(uint32_t* buttons, int* cy, int* touch, int* tx_io
         // until it comes up, so one press is one step
         constexpr uint32_t kRight = 1u << 4, kLeft = 1u << 5, kUpBit = 1u << 6, kDownBit = 1u << 7, kCRight = 1u << 28, kCLeft = 1u << 29, kCUpBit = 1u << 30, kCDownBit = 1u << 31;
         static uint32_t was = 0, turned = 0;   // (turned: what the direction held is for the game)
-        static int want = -1, tap = -1;          // (the second menu: where the cursor is steered; Online's tap, polls)
+        static int want = -1;                    // (the second menu: where the cursor is steered)
         static double pulse_at = 0.;             // (the second menu: when the last steering press began)
+        static GoLocal go;                       // (Online chosen: on to Local Play)
         const uint32_t now = *buttons & (kRight | kLeft | kCRight | kCLeft);
         const uint32_t moves = kRight | kLeft | kCRight | kCLeft | kUpBit | kDownBit | kCUpBit | kCDownBit;
         const int at = blast_at.load(std::memory_order_relaxed);
-        if (NowS() >= blast_until.load(std::memory_order_relaxed)) { turned = 0; want = -1; }
+        if (NowS() >= blast_until.load(std::memory_order_relaxed) || !menu_on_top.load(std::memory_order_relaxed)) { turned = 0; want = -1; GoLocalStep(go, buttons, at, 11, "Blast Ball's Online", false); }
         else if (at >= 10) {
             // The second menu as two buttons, Solo Play and Online (ff_anark_layout; 10..13: Solo Play, Local Play,
             // Download Play, Online): left and right go between them, the game's cursor steered past the two it no longer
             // shows by presses of the port's own (one 50 ms press each 120 ms) until it is on the one wanted; up and down
-            // do nothing. A on Online taps Local Play (held 4 polls, let go 4, as the loadout's taps)
+            // do nothing. A on Online (or a click on it) opens Local Play (GoLocalStep)
             const double t = NowS();
-            if (now & ~was) want = (now & (kRight | kCRight)) ? 13 : 10;
-            if ((at == 11 || at == 12) && want < 0) want = 13;   // (on a hidden one somehow: to Online)
-            *buttons &= ~moves;
-            if (want >= 0 && at != want) {
-                if (t - pulse_at > .12) pulse_at = t;
-                if (t - pulse_at < .05) *buttons |= want == 13 ? kRight : kLeft;
-            } else want = -1;
-            if (at == 13 && (*buttons & 1u) && tap < 0 && !*touch) {
-                tap = 0;
-                std::fprintf(stderr, "menu: Blast Ball's Online chosen: Local Play (the port's online play)\n");
+            const bool fresh_a = (*buttons & 1u) && !go.swallow;
+            if (go.phase < 0 && t - go.since > 1. && ((at == 13 && fresh_a) || OnlineClicked())) { want = -1; GoLocalStart(go, buttons, "Blast Ball's"); }
+            if (!GoLocalStep(go, buttons, at, 11, "Blast Ball's Online")) {
+                if (now & ~was) want = (now & (kRight | kCRight)) ? 13 : 10;
+                if ((at == 11 || at == 12) && want < 0) want = 13;   // (on a hidden one somehow: to Online)
+                *buttons &= ~moves;
+                if (want >= 0 && at != want) {
+                    if (t - pulse_at > .12) pulse_at = t;
+                    if (t - pulse_at < .05) *buttons |= want == 13 ? kRight : kLeft;
+                } else want = -1;
             }
-            if (tap >= 0) *buttons &= ~1u;
         } else {
             if (now & ~was) turned = (now & (kRight | kCRight)) && at == 0 ? kDownBit : (now & (kLeft | kCLeft)) && at == 1 ? kUpBit : 0u;
             if (!now) turned = 0;
             if (turned) { *buttons &= ~moves; *buttons |= turned; }
         }
-        if (tap >= 0) {   // (Local Play's middle on the touch screen: 158.3 in from the right, 118.7 up)
-            if (tap < 4) { *touch = 1; *tx_io = 320 - 158; *ty_io = 240 - 119; }
-            if (++tap >= 8) tap = -1;
+        was = now;
+    }
+    {   // The campaign's choice of play as two tiles, Solo Play and Online (ff_anark_layout): left and right go between them,
+        // the game's cursor steered past Local Play's (no longer shown) by presses of the port's own, as on Blast Ball's
+        // second menu; A on Online (or a click on it) opens Local Play (GoLocalStep)
+        constexpr uint32_t kRight = 1u << 4, kLeft = 1u << 5, kCRight = 1u << 28, kCLeft = 1u << 29;
+        constexpr uint32_t moves = kRight | kLeft | kCRight | kCLeft | 1u << 6 | 1u << 7 | 1u << 30 | 1u << 31;
+        static uint32_t was = 0;
+        static int want = -1;
+        static double pulse_at = 0.;
+        static GoLocal go;
+        const uint32_t now = *buttons & (kRight | kLeft | kCRight | kCLeft);
+        const int at = camp_at.load(std::memory_order_relaxed);
+        if (NowS() >= camp_until.load(std::memory_order_relaxed) || at < 0 || !menu_on_top.load(std::memory_order_relaxed)) { want = -1; GoLocalStep(go, buttons, at, 1, "the campaign's Online", false); }
+        else {
+            const double t = NowS();
+            const bool fresh_a = (*buttons & 1u) && !go.swallow;
+            if (go.phase < 0 && t - go.since > 1. && ((at == 2 && fresh_a) || OnlineClicked())) { want = -1; GoLocalStart(go, buttons, "the campaign's (co-op)"); }
+            if (!GoLocalStep(go, buttons, at, 1, "the campaign's Online")) {
+                if (now & ~was) want = (now & (kRight | kCRight)) ? 2 : 0;
+                if (at == 1 && want < 0) want = 2;   // (on Local Play's, which is not shown: to Online)
+                *buttons &= ~moves;
+                if (want >= 0 && at != want) {
+                    if (t - pulse_at > .12) pulse_at = t;
+                    if (t - pulse_at < .05) *buttons |= want == 2 ? kRight : kLeft;
+                } else want = -1;
+            }
         }
         was = now;
     }

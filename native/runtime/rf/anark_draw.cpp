@@ -1024,46 +1024,55 @@ extern "C" int ff_anark_flat_text(uint32_t inst, float size, float width, RfAnar
     k->at = now; k->quads.assign(quads.begin(), quads.end());
     return n;
 }
-// Blast Ball's Online described as the port's (2026-12-15: Online opens Local Play, the port's online play,
-// ff_screen.cpp): the game's "Connect to Nintendo Network{p}and play online with others." written over in the game's
-// memory where its text is kept, so the game draws the port's sentence as its own; the same length (58 characters), and
-// only the English text as it is (the French and Spanish are left). 1: written over, 2: the port's already, 0: neither.
-static const char kOnlineOld[] = "Connect to Nintendo Network{p}and play online with others.";
-static const char kOnlineNew[] = "Play Blast Ball with friends{p}over the internet, by code.";
-static_assert(sizeof kOnlineOld == sizeof kOnlineNew, "the same length");
+// Online described as the port's (2026-12-15: Blast Ball's Online opens Local Play, and the campaign's opens Local Play's
+// co-op, where the port's online play is; ff_screen.cpp): the game's sentences about Nintendo Network written over in the
+// game's memory where its texts are kept, so the game draws the port's as its own; each the same length as the game's,
+// and only the English as it is (the French and Spanish are left).
+struct OnlineText { const char* game; const char* port; u32 n; };
+static constexpr char kBlastGame[] = "Connect to Nintendo Network{p}and play online with others.";
+static constexpr char kBlastPort[] = "Play Blast Ball with friends{p}over the internet, by code.";
+static constexpr char kCampGame[] = "Go online via Nintendo Network,{p}and fight alongside Marines from{p}around the world.";
+static constexpr char kCampPort[] = "Team up on missions online!{p}Create a squad, or join one{p}with a friend's room code.";
+static_assert(sizeof kBlastGame == sizeof kBlastPort && sizeof kCampGame == sizeof kCampPort, "the same lengths");
+static constexpr OnlineText kOnlineTexts[2] = {{kBlastGame, kBlastPort, sizeof kBlastGame - 1}, {kCampGame, kCampPort, sizeof kCampGame - 1}};
 static bool HasText(u32 p, const char* t, u32 n) {
     for (u32 i = 0; i < n; i++) if (rd16(p + 2u * i) != static_cast<unsigned char>(t[i])) return false;
     return rd16(p + 2u * n) == 0;
 }
-static int OnlineSentence(u32 p) {
-    constexpr u32 n = sizeof kOnlineOld - 1;
-    if (!Heap(p) || !Heap(p + 2u * n)) return 0;
-    if (rd32(p) == p + 12) p += 12;
-    if (HasText(p, kOnlineNew, n)) return 2;
-    if (!HasText(p, kOnlineOld, n)) return 0;
-    for (u32 i = 0; i < n; i++) { const std::uint16_t c = static_cast<unsigned char>(kOnlineNew[i]); std::memcpy(g_mem + p + 2u * i, &c, 2); }
-    static bool told;
-    if (!told) { told = true; std::fprintf(stderr, "anark: Blast Ball's Online described as the port's online play\n"); }
+// 1: written over, 2: the port's already, 0: neither
+static int OnlineSentence(u32 p, const OnlineText& t) {
+    if (!Heap(p) || !Heap(p + 2u * t.n)) return 0;
+    if (HasText(p, t.port, t.n)) return 2;
+    if (!HasText(p, t.game, t.n)) return 0;
+    for (u32 i = 0; i < t.n; i++) { const std::uint16_t c = static_cast<unsigned char>(t.port[i]); std::memcpy(g_mem + p + 2u * i, &c, 2); }
+    static bool told[2];
+    const int w = &t == &kOnlineTexts[1];
+    if (!told[w]) { told[w] = true; std::fprintf(stderr, "anark: %s Online described as the port's online play\n", w ? "the campaign's" : "Blast Ball's"); }
     return 1;
 }
-// (before Online is chosen: the game lays its sentence out when it is first shown, from its text then, and the first
-// time it showed the game's own. The menu's other descriptions are kept by it, so where the top screen's texts are kept
-// the sentence is looked for, each page of them once, and written over there; again after a state's load)
+// (before Online is chosen: the game lays a sentence out when it is first shown, from its text then, and the first time
+// it showed the game's own. Each menu's other descriptions are kept by it, so where the top screen's texts are kept the
+// sentences are looked for, each page of them once (and the pages either side), and written over there; again after a
+// state's load)
 static void OnlineSentenceNear(u32 text) {
-    static u32 found = 0;
+    static u32 found[2] = {};
     static std::vector<u32> pages;
-    if (found) {
-        if (OnlineSentence(found)) return;
-        found = 0; pages.clear();   // (another game's memory: looked for again)
+    bool all = true;
+    for (int k = 0; k < 2; k++) {
+        if (found[k] && !OnlineSentence(found[k], kOnlineTexts[k])) { found[k] = 0; pages.clear(); }   // (another game's memory: looked for again)
+        all = all && found[k];
     }
-    if (!Heap(text)) return;
+    if (all || !Heap(text)) return;
     const u32 page = text & ~0xFFFu;
     if (std::find(pages.begin(), pages.end(), page) != pages.end() || pages.size() > 4096) return;
     pages.push_back(page);
-    for (u32 at = page - 0x1000u; at <= page + 0x1000u; at += 0x1000u) {   // (it and the pages either side, in the heap)
+    for (u32 at = page - 0x1000u; at <= page + 0x1000u; at += 0x1000u) {
         if (!Heap(at) || !Heap(at + 0xFFEu)) continue;
-        for (u32 a = at; a < at + 0x1000u; a += 2)
-            if (rd16(a) == 'C' && OnlineSentence(a)) { found = a; return; }
+        for (u32 a = at; a < at + 0x1000u; a += 2) {
+            const unsigned c = rd16(a);
+            for (int k = 0; k < 2; k++)
+                if (!found[k] && c == static_cast<unsigned char>(kOnlineTexts[k].game[0]) && OnlineSentence(a, kOnlineTexts[k])) found[k] = a;
+        }
     }
 }
 extern "C" int ff_anark_top_quads(RfAnarkQuad* out, int max) {
