@@ -11,7 +11,7 @@ set(RF_UPDATE_REPO "gminustwo/recomp-force" CACHE STRING "GitHub repository whos
 # Discord Rich Presence (runtime/rf/discord.cpp): the project's application on Discord's developer portal (empty: none),
 # and its server's invite (the launcher's Join the Discord button)
 set(RF_DISCORD_APP_ID "" CACHE STRING "Discord application ID for Rich Presence (empty: no Rich Presence)")
-set(RF_DISCORD_INVITE "" CACHE STRING "The project's Discord invite (empty: no button)")
+set(RF_DISCORD_INVITE "https://discord.gg/WscUUYcQZk" CACHE STRING "The project's Discord invite (empty: no button)")
 # Bug reports from the launcher (launcher.cpp, the bug reports section): the client ID of the project's GitHub App the
 # player signs in to (GitHub's device sign-in; it opens issues on RF_UPDATE_REPO and makes the log's gist). Empty: the
 # REPORT tab opens the repository's bug report form instead.
