@@ -36,6 +36,7 @@ void nr_pc_route(int, char *out, size_t n, int *rtt) { if (n) out[0] = 0; if (rt
 bool nr_next(NrEvent *) { return false; }
 intptr_t nr_wake_socket(void) { return -1; }
 void nr_wake_drain(void) {}
+void nr_shutdown(void) {}
 }
 #else  // ---------------------------------------------------------------------------- libdatachannel
 #ifdef _WIN32
@@ -58,6 +59,7 @@ typedef int wsock_t;
 
 #include <rtc/rtc.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <deque>
 #include <map>
@@ -69,8 +71,12 @@ typedef int wsock_t;
 
 namespace {
 
-std::mutex g_q;  // the queue
-std::deque<NrEvent> g_events;
+// (never destroyed: at the program's end the library's threads still close links, log and call back after the
+// statics' destructors ran, and a destroyed mutex's lock threw "Invalid argument": the program aborted after its last
+// log line, 2026-12-15, three of the user's sessions with local play; nr_shutdown closes the links first)
+std::atomic<bool> g_exiting{false};
+std::mutex &g_q = *new std::mutex;  // the queue
+std::deque<NrEvent> &g_events = *new std::deque<NrEvent>;
 wsock_t g_wake_rx = WBAD, g_wake_tx = WBAD;
 sockaddr_in g_wake_addr;
 
@@ -99,6 +105,7 @@ void wake_init() {
 }
 
 void push(int kind, int id, int value, const std::string *text = nullptr, const void *data = nullptr, int len = 0) {
+    if (g_exiting.load(std::memory_order_relaxed)) return;
     NrEvent e = {kind, id, value, nullptr, nullptr, 0};
     if (text) e.text = strdup(text->c_str());
     if (data && len > 0) {
@@ -142,10 +149,12 @@ void scrub(char *s) {
     }
 }
 void on_log(rtc::LogLevel level, std::string message) {
-    static std::mutex m;
+    if (g_exiting.load(std::memory_order_relaxed)) return;
+    static std::mutex &m = *new std::mutex;
     static int n;
-    static std::map<std::string, int> seen;  // (each message twice at most: Direct first's relay refuses permissions
-                                             // for local addresses again and again - harmless, the direct path is used)
+    static std::map<std::string, int> &seen = *new std::map<std::string, int>;  // (each message twice at most: Direct
+                                             // first's relay refuses permissions for local addresses again and again -
+                                             // harmless, the direct path is used)
     std::lock_guard<std::mutex> lk(m);
     if (n >= 200) return;  // (capped: a broken link can repeat itself)
     std::string s = message.substr(0, 300);
@@ -209,9 +218,9 @@ struct Pc {
     std::shared_ptr<rtc::PeerConnection> pc;
     std::shared_ptr<rtc::DataChannel> ch[2];
 };
-std::mutex g_h;  // the handles
-std::map<int, std::shared_ptr<rtc::WebSocket>> g_ws;
-std::map<int, Pc> g_pc;
+std::mutex &g_h = *new std::mutex;  // the handles
+std::map<int, std::shared_ptr<rtc::WebSocket>> &g_ws = *new std::map<int, std::shared_ptr<rtc::WebSocket>>;
+std::map<int, Pc> &g_pc = *new std::map<int, Pc>;
 int g_next = 1;
 
 void init_once() {
@@ -487,6 +496,20 @@ void nr_wake_drain(void) {
     char b[256];
     while (g_wake_rx != WBAD && recv(g_wake_rx, b, sizeof b, 0) > 0) {
     }
+}
+// The program's end (main.c): the callbacks stop, and the open links and the room's socket are closed while everything
+// they use still exists (the other players see this one leave)
+void nr_shutdown(void) {
+    if (g_exiting.exchange(true)) return;
+    std::vector<std::shared_ptr<rtc::PeerConnection>> pcs;
+    std::vector<std::shared_ptr<rtc::WebSocket>> wss;
+    {
+        std::lock_guard<std::mutex> lk(g_h);
+        for (auto &kv : g_pc) if (kv.second.pc) pcs.push_back(kv.second.pc);
+        for (auto &kv : g_ws) if (kv.second) wss.push_back(kv.second);
+    }
+    for (auto &pc : pcs) try { pc->close(); } catch (...) {}
+    for (auto &ws : wss) try { ws->close(); } catch (...) {}
 }
 
 }  // extern "C"

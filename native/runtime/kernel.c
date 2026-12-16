@@ -263,12 +263,20 @@ static uint32_t wait_n(KThread *t, uint32_t *hs, int n, int all, int64_t ns, int
 /* ---- threads ---- */
 typedef struct { KThread *t; } ThreadStart;
 
+/* A free slot; else one whose thread has finished (2026-12-15: in co-op the game's Circle Pad Pro library starts a new
+   thread each time its link is set up again, after any long frame, and ends the old one; finished threads kept their
+   slots, and after 32 the program aborted with "too many threads"). The finished thread's record is kept, not freed:
+   the game may still wait on its handle, which stays signaled. */
 static KThread *new_thread(void) {
-    for (int i = 0; i < MAX_THREADS; i++) if (!threads[i]) {
-        KThread *t = calloc(1, sizeof *t); t->index = i; threads[i] = t;
-        t->obj = k_alloc(KO_THREAD); t->obj->thread = t; t->handle = k_new_handle(t->obj);
-        return t;
-    }
+    static int reused;
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < MAX_THREADS; i++) {
+            if (threads[i] && !(pass && threads[i]->finished)) continue;
+            if (threads[i] && reused++ < 3) fprintf(stderr, "kernel: a finished thread's slot (%d) taken by a new thread\n", i);
+            KThread *t = calloc(1, sizeof *t); t->index = i; threads[i] = t;
+            t->obj = k_alloc(KO_THREAD); t->obj->thread = t; t->handle = k_new_handle(t->obj);
+            return t;
+        }
     fprintf(stderr, "kernel: too many threads\n"); abort();
 }
 

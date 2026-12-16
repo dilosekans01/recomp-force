@@ -1152,6 +1152,7 @@ int main(int argc, char **argv) {
     video_shutdown();
     rf_discord_stop();   /* the Discord presence cleared */
     rf_report_stop();    /* a bug report under way stopped (rf/launcher.cpp) */
+    { extern void nr_shutdown(void); nr_shutdown(); }   /* online play's links closed while their library still stands (netrelay.cpp) */
 #ifndef _WIN32
     /* Linux and macOS: end here, without exit()'s static destructors. The guest threads, the GX worker and the texture packs'
        PNG workers are still running, and glibc's pthread_cond_destroy waits for the waiters of a condition variable:
