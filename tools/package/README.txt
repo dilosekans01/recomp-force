@@ -1,5 +1,5 @@
-recomp-force - Metroid: Samus Returns on PC, without an emulator
-=================================================================
+Recomp Force - Metroid Prime: Federation Force on PC, without an emulator
+=========================================================================
 
 The game's code runs as native code that is built on your PC from your own copy of the
 game. A small 3DS runtime of its own stands in for the console: no emulator is involved.
@@ -7,8 +7,9 @@ Nothing of the game comes with this program.
 
 You need
 --------
-- A decrypted dump of Metroid: Samus Returns (USA): a .3ds, .cci or .cxi file, or one
-  compressed by Azahar (.zcci, .zcxi), which is read as it is.
+- A decrypted dump of Metroid Prime: Federation Force, the USA release (title ID
+  000400000016E300): a .3ds, .cci or .cxi file, or one compressed by Azahar (.zcci, .zcxi),
+  which is read as it is. Encrypted dumps are refused.
 - A graphics card with Vulkan 1.3 (a Mac: Apple Silicon, M1 or newer, and macOS 13 or newer).
 - About 1 GB of free space and an internet connection for the first build (it downloads
   the build tools: Zig, capstone and, on Windows and macOS, Python; about 105 MB).
@@ -33,19 +34,14 @@ launcher: use it for a desktop shortcut, Steam or a frontend. When the game cann
 the launcher makes it once the native code is built: recomp-force-direct.sh beside the AppImage,
 recomp-force-direct.app beside recomp-force.app.
 
-Android
--------
-The Android app (recomp-force-<version>-android-arm64.apk: Android 10 or newer, a 64-bit
-phone or handheld with Vulkan 1.3, and a controller) cannot build the native code itself:
-the PC version builds it for the app.
-1. On the PC, with your game file chosen: Game tab, "Build for Android" (a few minutes).
-2. Install the APK and start it once, so it makes its folder.
-3. Connect the device to the PC over USB and open its storage. In
-   Android/data/io.github.gminustwo.recompforce/files/user, put your game file, and copy the
-   PC's user/rf/recomp-android folder into the user/rf folder there.
-4. Start the app: the launcher finds both. Play.
-The Back button opens the game's menu (Restart, Quit). Saves and settings are in the same
-user folder on the device. There are no touch controls: use a controller (or a keyboard).
+Playing online
+--------------
+Blast Ball's Local Play also works over the internet: its Online button opens it. (The
+campaign's Online opens its co-op the same way, but a joining player does not see the host's
+game yet: a known problem.) The host chooses Create and gives the room code shown at the top of
+the screen to friends; they type it in the menu (F1 or Select), Game tab, Room code, then
+refresh the game list. Play goes through a private relay, so no one sees anyone's address.
+Players on the same network find each other as on a 3DS.
 
 Updates
 -------
@@ -62,43 +58,34 @@ Everything goes in the user folder ("Open the user folder" on the Game tab):
 - Linux: ~/.local/share/recomp-force/user, or a user/ folder beside the AppImage if you make one
 - macOS: ~/Library/Application Support/recomp-force/user, or a user/ folder beside recomp-force.app
   if you make one
-It holds your saves (native-save), settings, the native code and its build tools, game mods
-(mods/game) and texture packs (mods/textures). To bring saves from a 3DS or an emulator, use
-"Import saves..." on the Game tab and choose the folder they are in (a Checkpoint or JKSM
-backup, or the emulator's folder); your current saves are kept in rf/save-backups. Or copy
-them into native-save/savedata/profile0, profile1 and profile2.
+It holds your saves (native-save), settings, the logs, the native code and its build tools, and
+texture packs (mods/textures). To bring saves from a 3DS or an emulator, use "Import saves..."
+on the Game tab and choose the folder they are in (a Checkpoint or JKSM backup, or the
+emulator's folder); your current saves are kept in rf/save-backups.
 
 Controls
 --------
 Keyboard and mouse (change them in the menu's Controls tab):
-  Move WASD             Jump Space             Shoot left mouse button or V
-  Aim at the pointer    hold the right mouse button
-  Free Aim Q            Missiles E             Morph Ball Left Shift
-  Change beam C or the mouse wheel             Aeion F    Melee counter R
-  Super Missiles: hold E, then C or the mouse wheel (again for Missiles)
-  File select: open a file; Down goes past Options to Copy, Right to Delete
-  Pause map: Left/Right choose map pins, information or settings, A opens it
-  Map pins: the D-pad or stick chooses a pin (Up: those on the map); A picks it
-    up, the stick moves it, A places it (B puts it back); X / Square removes a
-    map pin; Delete all at the bar's end
-  World map: the D-pad or the stick chooses an area, A shows its map
-  Aeion abilities 1 2 3 4                      Pause menu Tab
-  Touch navigation T    Settings F1            Quick save F5, quick load F8
-  Fullscreen F11
-The picture fills ultrawide screens (up to 32:9) in play; the menu's Display tab has the
-option (Ultrawide needs Widescreen, and turns it on). Controllers are read by button
-position. The button icons in the game follow the device you used last (Xbox, PlayStation,
-Nintendo or the keyboard's keys).
+  Move WASD             Jump Space             Fire left mouse button
+  Aim the mouse         Lock on right mouse button
+  Sidestep / jump Left Shift                   AUX fire F
+  Next AUX R or the mouse wheel                A (the game's "Hold A") E or Enter
+  Chat messages 1 2 3 4                        Pause menu Esc
+  Map Tab or M          Settings F1            Fullscreen F11
+Controllers play as a New 3DS does: the right stick aims. The button icons in the game follow
+the device you used last (Xbox, PlayStation, Nintendo or the keyboard's keys). Back + RB held
+saves a state, Back + LB held loads it.
 
 Licenses
 --------
-recomp-force is free software under the GNU GPL version 3 or later (LICENSE-GPL-3.0.txt). The
-parts from the emulator-based Samus Returns port are GPL 2.0 or later (LICENSE-GPL-2.0.txt).
+Recomp Force is free software under the GNU GPL version 3 or later (LICENSE-GPL-3.0.txt). The
+parts from the emulator-based port it grew from are GPL 2.0 or later (LICENSE-GPL-2.0.txt).
 zstd, which reads compressed game files, is BSD (LICENSE-zstd.txt). shaderc, which compiles
 the game's vertex shaders for the graphics card, is Apache 2.0 (in the Windows zip:
-LICENSE-shaderc.txt).
+LICENSE-shaderc.txt). Online play uses libdatachannel, libjuice (MPL 2.0), usrsctp (BSD),
+plog (MIT) and Mbed TLS (Apache 2.0): the LICENSE-online-*.txt files. The system font
+stand-in is Montserrat (SIL OFL 1.1, LICENSE-OFL-Montserrat.txt).
 The macOS app also holds MoltenVK and shaderc (Apache 2.0), SDL 2 (zlib) and libpng (libpng
-license), each with its license beside this file. The Android app holds shaderc (Apache 2.0)
-too, built from the Android NDK's copy, with SDL 2, libpng and zstd.
-Dear ImGui and AMD FidelityFX FSR 1 are MIT. Metroid: Samus Returns belongs to Nintendo; this
-program contains none of it.
+license), each with its license beside this file.
+Dear ImGui and AMD FidelityFX FSR 1 are MIT. Metroid Prime: Federation Force belongs to
+Nintendo; this program contains none of it and is not affiliated with Nintendo.

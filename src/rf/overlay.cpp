@@ -3103,7 +3103,7 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
     note_under("Or add them on the issue's page once it is sent.");
 
     Section("BEFORE YOU SEND IT");
-    OnOff("I'm playing my own decrypted dump of the USA release (CTR-P-A9AE)##reportdump", &report_own_dump);
+    OnOff("I'm playing my own decrypted dump of the USA release (000400000016E300)##reportdump", &report_own_dump);
     OnOff("The log above is from the play session where the problem happened, not from a later start of the game "
           "(I checked its date and time)##reportlogok",
           &report_log_checked);

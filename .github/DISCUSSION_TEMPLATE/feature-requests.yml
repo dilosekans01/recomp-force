@@ -1,0 +1,29 @@
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea! Recomp Force runs the game's own code, so requests about the PC side (settings, controls, displays, online play, texture packs) are the easiest to add; changes to the game itself are case by case.
+
+        If someone asked for it already, upvote theirs (the arrow at its top left) and add what you'd like there: the most upvoted ideas come first. Something that doesn't work is a bug: report it on [Issues](https://github.com/gminustwo/recomp-force/issues/new/choose).
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: What it should do, and where you'd expect to find it (the launcher, the F1 menu and which tab, a button, a setting).
+    validations:
+      required: true
+
+  - type: textarea
+    id: why
+    attributes:
+      label: Why?
+      description: How you'd use it, or what it would fix for you. If another port or emulator (Azahar, for example) does it, say how.
+
+  - type: input
+    id: version
+    attributes:
+      label: Recomp Force version
+      description: At the bottom of the launcher's Game tab, e.g. "recomp-force 0.1.0".
+      placeholder: "0.1.0"

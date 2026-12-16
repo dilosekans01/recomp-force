@@ -2653,7 +2653,7 @@ std::string IssueBody(const ReportFields& f, const std::vector<std::string>& lin
     body += "\n### Your setup\n\n" + or_none(f.setup) +
             "\n\n### Screenshots or video\n\n" + or_none(f.media) +
             "\n\n### Before you send it\n\n"
-            "- [x] I'm playing my own decrypted dump of the USA release (CTR-P-A9AE)\n"
+            "- [x] I'm playing my own decrypted dump of the USA release (000400000016E300)\n"
             "- [x] The log I attached is from the play session where the problem happened, not from a later start of "
             "the game (I checked its date and time)\n\n"
             "<sub>Sent from recomp-force's REPORT tab, in " + std::string(S.in_game ? "the game's menu" : "the launcher") +
