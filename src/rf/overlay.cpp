@@ -32,6 +32,7 @@ extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
 extern "C" int uds_online_available(void);     // online rooms (runtime/uds_online.c)
 extern "C" int uds_online_room(char* code, size_t n, int* players, int* max);
 extern "C" void uds_online_status(char* out, size_t n);
+extern "C" int ff_local_play_screen(void);       // Blast Ball's Local Play list showing (runtime/rf/ff_screen.cpp)
 extern "C" int rf_packs_offer_count(void);       // texture packs to download (runtime/rf/pack_download.cpp)
 extern "C" int rf_packs_offer(int i, const char** name, const char** note, double* mb, int* installed);
 extern "C" int rf_packs_state(int* index, float* progress, char* msg, size_t n);
@@ -1077,6 +1078,7 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     const bool launching = launcher_active.load();   // the launcher: no game behind the menu
     if (!launching) {
         DrawHint(scale, static_cast<float>(width), static_cast<float>(height));
+        if (!show) DrawOnlineHelp(scale, static_cast<float>(width), static_cast<float>(height));
     }
     if (!show) {
         DrawControlHints(static_cast<float>(width), static_cast<float>(height));
@@ -1119,6 +1121,69 @@ void Overlay::DrawHint(float scale, float width, float height) {
     draw->AddText(ImGui::GetFont(), size, pos, IM_COL32(220, 240, 255, static_cast<int>(255 * alpha)),
                   label);
     (void)width;
+}
+
+// recomp-force's online play (2026-12-15, the user: "Can you add text here as to how to do this/what to do? Most people
+// will probably use the private relay"): over Blast Ball's Local Play list, a card saying how to host and join; and while
+// this copy hosts an online room, its code at the view's top (on the menus, and for its first two minutes)
+void Overlay::DrawOnlineHelp(float scale, float width, float height) {
+    const PlayerSettings& p = GetPlayerSettings();
+    auto* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    const float pad = 12.f * scale;
+    char room[8] = "";
+    int players = 0, max = 0;
+    static double room_since = -1.0;
+    if (uds_online_room(room, sizeof room, &players, &max)) {
+        if (room_since < 0.0) room_since = previous_time;
+        const bool menu = static_cast<Presentation::Bottom>(Presentation::bottom.load()) == Presentation::Bottom::Menu;
+        if (menu || previous_time - room_since < 120.0) {
+            char line[64];
+            std::snprintf(line, sizeof line, "Room code  %s", room);
+            const float size = 26.f * scale;
+            const ImVec2 t = font->CalcTextSizeA(size, FLT_MAX, 0.f, line);
+            const ImVec2 at{(width - t.x) * .5f, 14.f * scale + pad};
+            draw->AddRectFilled({at.x - pad * 1.5f, at.y - pad}, {at.x + t.x + pad * 1.5f, at.y + t.y + pad}, IM_COL32(4, 14, 22, 200), 6.f * scale);
+            draw->AddRect({at.x - pad * 1.5f, at.y - pad}, {at.x + t.x + pad * 1.5f, at.y + t.y + pad}, IM_COL32(66, 204, 252, 200), 6.f * scale, 0, 1.5f * scale);
+            draw->AddText(font, size, at, IM_COL32(220, 240, 255, 255), line);
+        }
+    } else {
+        room_since = -1.0;
+    }
+    if (!ff_local_play_screen() || !uds_online_available()) return;
+    // the card: at the view's right, above the game's description
+    const char* title = "Playing online";
+    const char* lines[4] = {};
+    int nl = 0;
+    if (p.online_mode == 0) {
+        lines[nl++] = "Online play is off: turn it on in the menu (F1 or Select), Game > Online play.";
+    } else {
+        lines[nl++] = "Host: choose Create, then give your friends the room code shown at the top.";
+        lines[nl++] = "Join: in the menu (F1 or Select), type the code in Game > Room code, then refresh this list.";
+        lines[nl++] = p.online_mode == 2 ? "Through the private relay: no one sees your address."
+                                         : "Direct when possible (players may see each other's address), else the "
+                                           "private relay.";
+    }
+    // (the view's free top-right: right of the list's buttons, above the game's description; its text as large as fits
+    // there, from the menu's own size down to 70% of it)
+    const float w = std::min(width * .24f, 520.f * scale), space = height * .5f;
+    float size = 30.f * scale, tsize = 36.f * scale, h = 0.f;
+    for (;; size *= .94f, tsize *= .94f) {
+        h = font->CalcTextSizeA(tsize, FLT_MAX, 0.f, title).y + pad * .6f;
+        for (int i = 0; i < nl; i++) h += font->CalcTextSizeA(size, FLT_MAX, w, lines[i]).y + pad * .5f;
+        if (h <= space || size < 21.f * scale) break;
+    }
+    const ImVec2 o{width - w - width * .015f - pad, height * .05f};
+    draw->AddRectFilled({o.x - pad, o.y - pad}, {o.x + w + pad, o.y + h + pad}, IM_COL32(4, 14, 22, 205), 6.f * scale);
+    draw->AddRect({o.x - pad, o.y - pad}, {o.x + w + pad, o.y + h + pad}, IM_COL32(66, 204, 252, 160), 6.f * scale, 0, 1.5f * scale);
+    float y = o.y;
+    draw->AddText(font, tsize, {o.x, y}, IM_COL32(255, 255, 255, 255), title);
+    y += font->CalcTextSizeA(tsize, FLT_MAX, 0.f, title).y + pad * .6f;
+    for (int i = 0; i < nl; i++) {
+        draw->AddText(font, size, {o.x, y}, IM_COL32(220, 240, 255, 255), lines[i], nullptr, w);
+        y += font->CalcTextSizeA(size, FLT_MAX, w, lines[i]).y + pad * .5f;
+    }
+    (void)height;
 }
 
 void Overlay::DrawControlHints(float width, float height) {
@@ -1970,14 +2035,14 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             {   // Online rooms (2026-12-15, runtime/uds_online.c): local play over the internet through the port's room
                 // service, no router setup; the code field is typed as the name is
                 static const char* const modes[] = {"Off: this network only", "On: direct first, else the relay",
-                                                    "On: only through the relay"};
+                                                    "On: private relay"};
                 row("Online play");
                 if (ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
                 if (!uds_online_available()) Note("This build has no online play.");
                 else Note("Local play over the internet with no router setup. A game you host gets a room code to give "
-                          "your friends. Direct first connects players straight to each other when it can (they can then "
-                          "see each other's IP address), else through Cloudflare's relay. Only through the relay keeps "
-                          "everyone's address private and may add a little ping.");
+                          "your friends. The private relay (Cloudflare's) carries everyone's play and keeps their "
+                          "addresses private; direct first connects players straight to each other when it can (they "
+                          "can then see each other's IP address) and may save a little ping."); 
                 if (p.online_mode && uds_online_available()) {
                     static char code[16];
                     static bool editing = false;

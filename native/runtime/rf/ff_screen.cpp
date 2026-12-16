@@ -1089,8 +1089,14 @@ static int EndUpdate(bool look) {
     box = on;
     return on ? 1 : 0;
 }
+// Blast Ball's Local Play list on the touch screen (its "Create", 11490A00): the menu's help for online play shows
+// over it (src/rf/overlay.cpp DrawOnlineHelp), 2026-12-15
+static std::atomic<double> local_play_until{0.};
+extern "C" int ff_local_play_screen(void) { return NowS() < local_play_until.load(std::memory_order_relaxed) ? 1 : 0; }
 extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
     top_allowed = false; paint_placed = false;
+    for (int i = 0; i < n; i++)
+        if (q[i].kind == 4 && q[i].key == 0x11490A00u) { local_play_until.store(NowS() + .25, std::memory_order_relaxed); break; }
     if (menu_on_top.load(std::memory_order_relaxed)) { const int won = EndPanels(q, n, mv, pl); if (won >= 0) return won; }
     // (in a mission the HUD is back but the state still holds the menu (hud_read, not hud_on): no menu; the HUD's own
     // map, which comes here too once the state holds the HUD, is not this)
@@ -2759,6 +2765,22 @@ static int TopLayout(RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* p
                 R[0] = std::min(R[0], t.r[0]); R[1] = std::min(R[1], t.r[1]); R[2] = std::max(R[2], t.r[2]); R[3] = std::max(R[3], t.r[3]);
             }
         }
+    {   // PWR_FF_CARD_TRACE=1 (a test): the card's sentence, the line it measures by, and each other text of its movie (taken
+        // or not, its gap), when that changes
+        static const bool trace = std::getenv("PWR_FF_CARD_TRACE") != nullptr;
+        if (trace) {
+            char line_s[512]; int o = std::snprintf(line_s, sizeof line_s, "card: sentence %08x (%d glyphs), line %.1f:", sen->key, sen->glyphs, line);
+            for (std::size_t i = 0; i < texts.size() && o < 480; i++) {
+                const Text& t = texts[i];
+                if (&t == sen || t.movie != sm) continue;
+                const float gap = std::max(t.b[0] - sen->b[2], sen->b[0] - t.b[2]);
+                o += std::snprintf(line_s + o, sizeof line_s - (size_t)o, " %08x %s gap %.1f h %.1f;", t.key, in[i] ? "in" : "out", gap, t.b[2] - t.b[0]);
+            }
+            thread_local std::string last;
+            static const bool every = std::getenv("PWR_FF_CARD_TRACE")[0] == '2';   // (2: every frame)
+            if (every || last != line_s) { last = line_s; std::fprintf(stderr, "%s\n", line_s); }
+        }
+    }
     // MODs: the card's picture (a render target in VRAM) with its texts; a panel (its dark fill nearly the screen's size)
     std::vector<int> mods_pics;
     bool mods_panel = false;
@@ -3483,23 +3505,36 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             menu = in_first ? 1 : 2;
             const Piece* const piece = menu == 1 ? kFirst : kSecond;
             const uint32_t* const button = menu == 1 ? first : second;
-            const int count = menu == 1 ? 3 : 4;
+            // (2026-12-15, the user: "make Online open Local Play and remove Local Play and Download play buttons": the
+            // second menu shows Solo Play and Online only; Online's place clicks Local Play's, its A taps it
+            // (ff_menu_input): the port's online play is Local Play's, the game's own Online and Download Play have
+            // nothing behind them here)
+            static constexpr int kAll[4] = {0, 1, 2, 3}, kShown2[2] = {0, 3};
+            const int* const shown = menu == 1 ? kAll : kShown2;
+            const int count = menu == 1 ? 3 : 2;
+            if (menu == 2)
+                for (int i = 0; i < n; i++)
+                    if (mv[i].keep && q[i].button && (q[i].button == second[1] || q[i].button == second[2])) mv[i].keep = 0;
             constexpr float kRow = 66.f, kTopH = 224.f, kTopMid = 121.f;
             const float W = 400.f * k, m = 7.f;
             float all = 0.f, high = 0.f;
-            for (int c = 0; c < count; c++) { all += piece[c].wide; high = std::max(high, piece[c].tall); }
+            for (int j = 0; j < count; j++) { all += piece[shown[j]].wide; high = std::max(high, piece[shown[j]].tall); }
             const float sb = std::min({.9f, kRow / high, (W - 2.f * m - 16.f) / all * .95f});
             const float gap = std::min(24.f, (W - 2.f * m - all * sb) / static_cast<float>(count - 1));
             const float row = m + kRow * .5f, over = m + kRow + 4.f;   // (the row's middle, where the rest begins, up)
             const float room = 240.f - 5.f - over, b = std::min(1.f, room / kTopH);
             float in = (W + all * sb + gap * static_cast<float>(count - 1)) * .5f;   // (in from the view's right: the row's left end first)
             int regions = 0;
-            for (int c = 0; c < count; c++) {
+            for (int j = 0; j < count; j++) {
+                const int c = shown[j];
                 const float half = piece[c].wide * sb * .5f, dx = row / sb - piece[c].up, dy = (in - half) / sb - piece[c].in;
                 in -= 2.f * half + gap;
                 if (!button[c]) continue;
                 for (int i = 0; i < n; i++) if (mv[i].keep && q[i].button == button[c]) { mv[i].dx += dx; mv[i].dy += dy; }
-                const float reg[9] = {piece[c].up - piece[c].tall * .5f + dx, piece[c].in - piece[c].wide * .5f + dy, piece[c].up + piece[c].tall * .5f + dx, piece[c].in + piece[c].wide * .5f + dy, 0.f, 0.f, 1.f, dx, dy};
+                float reg[9] = {piece[c].up - piece[c].tall * .5f + dx, piece[c].in - piece[c].wide * .5f + dy, piece[c].up + piece[c].tall * .5f + dx, piece[c].in + piece[c].wide * .5f + dy, 0.f, 0.f, 1.f, dx, dy};
+                if (menu == 2 && c == 3) {   // (Online's place: a click there is one on Local Play's middle)
+                    reg[4] = piece[1].up; reg[5] = piece[1].in; reg[6] = 1e6f; reg[7] = reg[8] = 0.f;
+                }
                 for (int r = 0; r < 9; r++) lobby_reg[regions][r].store(reg[r], std::memory_order_relaxed);
                 regions++;
             }
@@ -4196,14 +4231,38 @@ extern "C" void ff_menu_input(uint32_t* buttons, int* cy, int* touch, int* tx_io
         // until it comes up, so one press is one step
         constexpr uint32_t kRight = 1u << 4, kLeft = 1u << 5, kUpBit = 1u << 6, kDownBit = 1u << 7, kCRight = 1u << 28, kCLeft = 1u << 29, kCUpBit = 1u << 30, kCDownBit = 1u << 31;
         static uint32_t was = 0, turned = 0;   // (turned: what the direction held is for the game)
+        static int want = -1, tap = -1;          // (the second menu: where the cursor is steered; Online's tap, polls)
+        static double pulse_at = 0.;             // (the second menu: when the last steering press began)
         const uint32_t now = *buttons & (kRight | kLeft | kCRight | kCLeft);
-        if (NowS() >= blast_until.load(std::memory_order_relaxed)) turned = 0;
-        else {
-            const int at = blast_at.load(std::memory_order_relaxed);
-            // (10..13: Solo Play, Local Play, Download Play, Online; Download Play lies under Local Play)
-            if (now & ~was) turned = (now & (kRight | kCRight)) && (at == 0 || at == 11) ? kDownBit : (now & (kLeft | kCLeft)) && (at == 1 || at == 12) ? kUpBit : (now & (kLeft | kCLeft)) && at == 13 ? kDownBit : 0u;
+        const uint32_t moves = kRight | kLeft | kCRight | kCLeft | kUpBit | kDownBit | kCUpBit | kCDownBit;
+        const int at = blast_at.load(std::memory_order_relaxed);
+        if (NowS() >= blast_until.load(std::memory_order_relaxed)) { turned = 0; want = -1; }
+        else if (at >= 10) {
+            // The second menu as two buttons, Solo Play and Online (ff_anark_layout; 10..13: Solo Play, Local Play,
+            // Download Play, Online): left and right go between them, the game's cursor steered past the two it no longer
+            // shows by presses of the port's own (one 50 ms press each 120 ms) until it is on the one wanted; up and down
+            // do nothing. A on Online taps Local Play (held 4 polls, let go 4, as the loadout's taps)
+            const double t = NowS();
+            if (now & ~was) want = (now & (kRight | kCRight)) ? 13 : 10;
+            if ((at == 11 || at == 12) && want < 0) want = 13;   // (on a hidden one somehow: to Online)
+            *buttons &= ~moves;
+            if (want >= 0 && at != want) {
+                if (t - pulse_at > .12) pulse_at = t;
+                if (t - pulse_at < .05) *buttons |= want == 13 ? kRight : kLeft;
+            } else want = -1;
+            if (at == 13 && (*buttons & 1u) && tap < 0 && !*touch) {
+                tap = 0;
+                std::fprintf(stderr, "menu: Blast Ball's Online chosen: Local Play (the port's online play)\n");
+            }
+            if (tap >= 0) *buttons &= ~1u;
+        } else {
+            if (now & ~was) turned = (now & (kRight | kCRight)) && at == 0 ? kDownBit : (now & (kLeft | kCLeft)) && at == 1 ? kUpBit : 0u;
             if (!now) turned = 0;
-            if (turned) { *buttons &= ~(kRight | kLeft | kCRight | kCLeft | kUpBit | kDownBit | kCUpBit | kCDownBit); *buttons |= turned; }
+            if (turned) { *buttons &= ~moves; *buttons |= turned; }
+        }
+        if (tap >= 0) {   // (Local Play's middle on the touch screen: 158.3 in from the right, 118.7 up)
+            if (tap < 4) { *touch = 1; *tx_io = 320 - 158; *ty_io = 240 - 119; }
+            if (++tap >= 8) tap = -1;
         }
         was = now;
     }

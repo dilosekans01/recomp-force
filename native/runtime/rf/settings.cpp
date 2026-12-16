@@ -107,7 +107,7 @@ void PlayerSettings::Load(const std::string& path) {
     player_name = file.String("General", "player_name", player_name);
     join_address = file.String("General", "join_address", join_address);
     online_mode = static_cast<int>(file.Number("General", "online_mode", online_mode));
-    if (online_mode < 0 || online_mode > 2) online_mode = 1;
+    if (online_mode < 0 || online_mode > 2) online_mode = 2;
     flag("online_public", online_public);
     room_code = file.String("General", "room_code", room_code);
     amiibo = static_cast<int>(file.Number("General", "amiibo", amiibo)) & 0x3FF;

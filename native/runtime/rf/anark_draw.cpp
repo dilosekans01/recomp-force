@@ -979,9 +979,26 @@ thread_local std::vector<Element> top_texts;   // (the top screen's texts of the
 // from the buffer's 0, 0 down (x below 0) and to the right (y below 0). How many quads.
 extern "C" int ff_anark_flat_text(uint32_t inst, float size, float width, RfAnarkQuad* out, int max) {
     if (!g_mem) return 0;   // (the launcher draws through ff_compose before the game's memory exists)
+    // (each text's last flat layout, for a frame that has none: the game rewrites its texts while the renderer reads them,
+    // and now and then a text is missing from its movie or has no glyphs for that frame. Blast Ball's Local Play card
+    // showed its title and sentence as the game draws them for it, larger and without the card: 2026-12-15, the user's clip,
+    // "the Create has a blinky box", about 3% of frames at 144 fps)
+    struct Kept { uint32_t inst; float size, width; double at; std::vector<RfAnarkQuad> quads; };
+    thread_local std::vector<Kept> kept;
+    const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    auto from_kept = [&]() {
+        for (const Kept& k : kept)
+            if (k.inst == inst && k.size == size && k.width == width && now - k.at < .5) {
+                const int n = static_cast<int>(k.quads.size());
+                if (n > max) return 0;
+                std::memcpy(out, k.quads.data(), static_cast<std::size_t>(n) * sizeof(RfAnarkQuad));
+                return n;
+            }
+        return 0;
+    };
     const Element* e = nullptr;
     for (const Element& t : top_texts) if (t.inst == inst) { e = &t; break; }
-    if (!e || !(size > 0.f) || !Heap(e->def)) return 0;
+    if (!e || !(size > 0.f) || !Heap(e->def)) return from_kept();
     Flat place{};
     place.m[0] = size; place.m[5] = -size; place.m[10] = 1.f; place.m[13] = -120.f; place.m[15] = 1.f;
     place.width = width / size;
@@ -994,9 +1011,60 @@ extern "C" int ff_anark_flat_text(uint32_t inst, float size, float width, RfAnar
     // (its spaces are quads too, and it has more of them than the game's own, line breaks taken as spaces: none)
     quads.erase(std::remove_if(quads.begin(), quads.end(), [](const RfAnarkQuad& q) { return q.ch == 32; }), quads.end());
     const int n = static_cast<int>(quads.size());
+    if (!n) return from_kept();
     if (n > max) return 0;
-    if (n) std::memcpy(out, quads.data(), static_cast<std::size_t>(n) * sizeof(RfAnarkQuad));
+    std::memcpy(out, quads.data(), static_cast<std::size_t>(n) * sizeof(RfAnarkQuad));
+    Kept* k = nullptr;
+    for (Kept& c : kept) if (c.inst == inst && c.size == size && c.width == width) { k = &c; break; }
+    if (!k) {   // (a few: the oldest's place taken)
+        if (kept.size() < 16) { kept.emplace_back(); k = &kept.back(); }
+        else { k = &kept[0]; for (Kept& c : kept) if (c.at < k->at) k = &c; }
+        k->inst = inst; k->size = size; k->width = width;
+    }
+    k->at = now; k->quads.assign(quads.begin(), quads.end());
     return n;
+}
+// Blast Ball's Online described as the port's (2026-12-15: Online opens Local Play, the port's online play,
+// ff_screen.cpp): the game's "Connect to Nintendo Network{p}and play online with others." written over in the game's
+// memory where its text is kept, so the game draws the port's sentence as its own; the same length (58 characters), and
+// only the English text as it is (the French and Spanish are left). 1: written over, 2: the port's already, 0: neither.
+static const char kOnlineOld[] = "Connect to Nintendo Network{p}and play online with others.";
+static const char kOnlineNew[] = "Play Blast Ball with friends{p}over the internet, by code.";
+static_assert(sizeof kOnlineOld == sizeof kOnlineNew, "the same length");
+static bool HasText(u32 p, const char* t, u32 n) {
+    for (u32 i = 0; i < n; i++) if (rd16(p + 2u * i) != static_cast<unsigned char>(t[i])) return false;
+    return rd16(p + 2u * n) == 0;
+}
+static int OnlineSentence(u32 p) {
+    constexpr u32 n = sizeof kOnlineOld - 1;
+    if (!Heap(p) || !Heap(p + 2u * n)) return 0;
+    if (rd32(p) == p + 12) p += 12;
+    if (HasText(p, kOnlineNew, n)) return 2;
+    if (!HasText(p, kOnlineOld, n)) return 0;
+    for (u32 i = 0; i < n; i++) { const std::uint16_t c = static_cast<unsigned char>(kOnlineNew[i]); std::memcpy(g_mem + p + 2u * i, &c, 2); }
+    static bool told;
+    if (!told) { told = true; std::fprintf(stderr, "anark: Blast Ball's Online described as the port's online play\n"); }
+    return 1;
+}
+// (before Online is chosen: the game lays its sentence out when it is first shown, from its text then, and the first
+// time it showed the game's own. The menu's other descriptions are kept by it, so where the top screen's texts are kept
+// the sentence is looked for, each page of them once, and written over there; again after a state's load)
+static void OnlineSentenceNear(u32 text) {
+    static u32 found = 0;
+    static std::vector<u32> pages;
+    if (found) {
+        if (OnlineSentence(found)) return;
+        found = 0; pages.clear();   // (another game's memory: looked for again)
+    }
+    if (!Heap(text)) return;
+    const u32 page = text & ~0xFFFu;
+    if (std::find(pages.begin(), pages.end(), page) != pages.end() || pages.size() > 4096) return;
+    pages.push_back(page);
+    for (u32 at = page - 0x1000u; at <= page + 0x1000u; at += 0x1000u) {   // (it and the pages either side, in the heap)
+        if (!Heap(at) || !Heap(at + 0xFFEu)) continue;
+        for (u32 a = at; a < at + 0x1000u; a += 2)
+            if (rd16(a) == 'C' && OnlineSentence(a)) { found = a; return; }
+    }
 }
 extern "C" int ff_anark_top_quads(RfAnarkQuad* out, int max) {
     if (!g_mem) return 0;   // (the launcher draws through ff_compose before the game's memory exists)
@@ -1021,6 +1089,7 @@ extern "C" int ff_anark_top_quads(RfAnarkQuad* out, int max) {
             // (Customize's panel: "Paint Job", "Messages", "Voice"; Solo Play's Settings'; Paint Jobs' "Rotate Mech", which
             // ff_screen.cpp draws again by its menu)
             if ((e.flags & 0x3f) == 4 && (e.key == 0xC6F3F3ACu || e.key == 0x49D71A59u || e.key == 0x86162DEFu || e.key == 0xD8543F32u || e.key == 0x60C0B1B0u)) top_choice = true;
+            if ((e.flags & 0x3f) == 4 && Heap(e.def)) OnlineSentenceNear(rd32(e.def + 0x70));
             if (!(rd32(e.inst + 0x10) & 0x20) || !Heap(e.def)) continue;   // not shown
             const u32 kind = e.flags & 0x3f;
             const std::size_t before = quads.size();
@@ -1057,6 +1126,40 @@ extern "C" int ff_anark_top_quads(RfAnarkQuad* out, int max) {
         if (quads.size() >= static_cast<std::size_t>(max)) break;
     }
     half_w = 160.f; persp_f = 0.f;
+    {   // Blast Ball's Local Play: its description ("Create Game" and its sentence) is now and then read while the game
+        // rewrites it (2026-12-15, the user's clip: "the Create has a blinky box"): for a frame it was missing, half there,
+        // or its title elsewhere and smaller, and the port's card for it jumped. Until it is whole and in place again,
+        // 150 ms at most, it is as it last was whole (and ff_anark_flat_text lays its texts out as they last were).
+        constexpr u32 kTitle = 0x235F25E5u, kSentence = 0x6E441D24u;
+        thread_local std::vector<RfAnarkQuad> whole;
+        thread_local std::chrono::steady_clock::time_point at{};
+        thread_local float title_box[4], sentence_box[4];
+        int layer = -1;
+        for (const RfAnarkQuad& a : quads) if (a.key == kSentence) { layer = a.layer & 15; break; }
+        float tb[4] = {1e9f, 1e9f, -1e9f, -1e9f}, sb[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+        for (const RfAnarkQuad& a : quads) {
+            if ((a.layer & 15) != layer || (a.key != kTitle && a.key != kSentence)) continue;
+            float* b = a.key == kTitle ? tb : sb;
+            for (int v = 0; v < 4; v++) { b[0] = std::min(b[0], a.bx[v]); b[1] = std::min(b[1], a.by[v]); b[2] = std::max(b[2], a.bx[v]); b[3] = std::max(b[3], a.by[v]); }
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const bool fresh = !whole.empty() && now - at < std::chrono::milliseconds(150);
+        // (in place: the title and the sentence where they were, to a unit: the frames between are the game's own a
+        // little smaller, its title 1.6 units in on each side, and moved)
+        bool in_place = tb[2] > tb[0] && sb[2] > sb[0];
+        for (int v = 0; v < 4 && in_place && fresh; v++) in_place = std::fabs(tb[v] - title_box[v]) <= 1.f && std::fabs(sb[v] - sentence_box[v]) <= 1.f;
+        if (layer >= 0 && in_place) {
+            whole.clear();
+            for (const RfAnarkQuad& a : quads) if ((a.layer & 15) == layer) whole.push_back(a);
+            std::memcpy(title_box, tb, sizeof tb); std::memcpy(sentence_box, sb, sizeof sb);
+            at = now;
+        } else if (fresh) {
+            quads.erase(std::remove_if(quads.begin(), quads.end(), [&](const RfAnarkQuad& a) {
+                return (layer >= 0 && (a.layer & 15) == layer) || a.key == kTitle || a.key == kSentence;
+            }), quads.end());
+            quads.insert(quads.end(), whole.begin(), whole.end());
+        }
+    }
     const int n = static_cast<int>(std::min<std::size_t>(quads.size(), static_cast<std::size_t>(max)));
     if (n) std::memcpy(out, quads.data(), static_cast<std::size_t>(n) * sizeof(RfAnarkQuad));
     return n;
