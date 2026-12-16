@@ -89,6 +89,9 @@ struct PlayerSettings {
     int language = 1; ///< The game's text: a 3DS system language, one of Languages (recomp-force)
     std::string player_name; ///< recomp-force: the player's name in the game (under the Mech, in the lobby), up to 10 characters; empty: "Player"
     std::string join_address; ///< recomp-force: local play over the internet: hosts to look for besides this network's, "host[:port],..." (uds.c)
+    int online_mode = 1;      ///< recomp-force: online rooms (uds_online.c): 0 off, 1 direct first, 2 relay only
+    bool online_public = false; ///< recomp-force: this copy's online rooms listed for everyone (else joined by code)
+    std::string room_code;    ///< recomp-force: an online room to join, by its code (empty: the public rooms show)
     int amiibo = 0x3FF; ///< recomp-force: the amiibo counted as scanned, by rf/amiibo.h Figures' index (all by default)
     bool discord_presence = true; ///< recomp-force: Discord Rich Presence (runtime/rf/discord.cpp)
     bool full_cpu_speed = true; ///< recomp-force: SteamOS: the CPU governor "performance" while the game runs (runtime/cpu_speed.c)

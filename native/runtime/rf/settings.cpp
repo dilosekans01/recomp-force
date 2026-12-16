@@ -106,6 +106,10 @@ void PlayerSettings::Load(const std::string& path) {
     }
     player_name = file.String("General", "player_name", player_name);
     join_address = file.String("General", "join_address", join_address);
+    online_mode = static_cast<int>(file.Number("General", "online_mode", online_mode));
+    if (online_mode < 0 || online_mode > 2) online_mode = 1;
+    flag("online_public", online_public);
+    room_code = file.String("General", "room_code", room_code);
     amiibo = static_cast<int>(file.Number("General", "amiibo", amiibo)) & 0x3FF;
     flag("discord_presence", discord_presence);
     flag("full_cpu_speed", full_cpu_speed);
@@ -184,6 +188,9 @@ void PlayerSettings::Save(const std::string& path) const {
     number("language", language);
     file.SetString("General", "player_name", player_name);
     file.SetString("General", "join_address", join_address);
+    number("online_mode", online_mode);
+    flag("online_public", online_public);
+    file.SetString("General", "room_code", room_code);
     number("amiibo", amiibo);
     flag("discord_presence", discord_presence);
     flag("full_cpu_speed", full_cpu_speed);
@@ -238,6 +245,16 @@ extern "C" void rf_settings_join_address(char* out, size_t size) {
     if (!size) return;
     const std::string a = MSR::GetOverlay().GetPlayerSettings().join_address;
     std::snprintf(out, size, "%s", a.c_str());
+}
+
+// online rooms (uds_online.c): 0 off, 1 direct first, 2 relay only; the room listed for everyone; the code of a room to
+// join (empty: the public rooms are shown), as set now
+extern "C" int rf_settings_online_mode(void) { return MSR::GetOverlay().GetPlayerSettings().online_mode; }
+extern "C" int rf_settings_online_public(void) { return MSR::GetOverlay().GetPlayerSettings().online_public ? 1 : 0; }
+extern "C" void rf_settings_room_code(char* out, size_t size) {
+    if (!size) return;
+    const std::string c = MSR::GetOverlay().GetPlayerSettings().room_code;
+    std::snprintf(out, size, "%s", c.c_str());
 }
 
 extern "C" int rf_settings_frame_rate(void) {

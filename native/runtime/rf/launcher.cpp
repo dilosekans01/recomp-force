@@ -3037,6 +3037,40 @@ void PublishGame() {
 
 } // namespace
 
+// For the texture pack downloads (pack_download.cpp): a file from the internet into `path` (curl; Android: the app's
+// HTTP), `size` its expected bytes for the progress (0..1); `cancel` stops it. "" when it came, else why not.
+std::string RfDownload(const std::string& url, const std::filesystem::path& path, std::uint64_t size,
+                       const std::atomic<bool>& cancel, const std::function<void(float)>& progress) {
+    std::error_code e;
+    fs::remove(path, e);
+#ifdef __ANDROID__
+    (void)size;
+    progress(-1.f);
+    const int status = rf_android_http("GET", url.c_str(), "User-Agent: recomp-force/" RF_NATIVE_VERSION "\n", "", Utf8(path).c_str());
+    if (cancel) return "Canceled.";
+    return status >= 200 && status < 300 ? std::string{} : "The download failed (" + std::to_string(status) + "). Check the internet connection.";
+#else
+    const std::string curl = SystemTool("curl");
+    if (curl.empty()) return "Downloading needs curl, which this system does not have.";
+    Child c;
+    if (!Spawn({curl, "-sSfL", "--retry", "2", "--connect-timeout", "30", "-A", "recomp-force/" RF_NATIVE_VERSION, "-o", Utf8(path), url},
+               {}, false, {}, true, c))
+        return "curl could not start.";
+    int code;
+    while ((code = Poll(c, false)) == -1) {
+        if (cancel) Kill(c);
+        const auto have = fs::file_size(path, e);
+        if (!e && size) progress(std::min(1.f, static_cast<float>(have) / static_cast<float>(size)));
+        e.clear();
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    }
+    Close(c);
+    if (cancel) { fs::remove(path, e); return "Canceled."; }
+    return code == 0 ? std::string{} : "The download failed (curl " + std::to_string(code) + "). Check the internet connection.";
+#endif
+}
+std::string RfSha256(const std::filesystem::path& path) { return Sha256(path); }
+
 // The game's process (main.c): its menu gets the REPORT tab and the Discord button. The user folder is the one its
 // mods are found in (beside rf/settings.ini); the logs are read when the tab first opens.
 extern "C" void rf_report_game_start(const char* user_dir) {

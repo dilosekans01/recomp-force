@@ -7,6 +7,7 @@
 # emulator-based build's externals/sdl2/SDL is one); zstd the same way (libzstd-dev, or the third argument: the
 # emulator-based build's externals/zstd). LINUXDEPLOY: the linuxdeploy AppImage (it collects libpng and
 # the others the program links; the system keeps glibc, the Vulkan loader, X11, Wayland and the sound servers).
+# RF_NETDEPS: online rooms' libraries (tools/build_netdeps.sh; default ~/recomp-force-netdeps, built there when missing).
 # RF_JOBS: parallel compiles (default 8). The AppImage holds the program, recomp/ (the recompiler: the launcher
 # builds the native code from the player's dump with it) and the licenses. No game code or data.
 set -euo pipefail
@@ -23,8 +24,10 @@ version="$(sed -n 's/^set(RF_NATIVE_VERSION "\([^"]*\)").*/\1/p' "$root/native/C
 [ -n "$version" ] || { echo "no RF_NATIVE_VERSION in native/CMakeLists.txt" >&2; exit 1; }
 [ -x "$linuxdeploy" ] || { echo "no linuxdeploy at $linuxdeploy (set LINUXDEPLOY)" >&2; exit 1; }
 
+netdeps="${RF_NETDEPS:-$HOME/recomp-force-netdeps}"
+JOBS="$jobs" bash "$root/tools/build_netdeps.sh" "$netdeps"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DRF_SDL2_SOURCE="$sdl"} \
-      ${zstd:+-DRF_ZSTD_SOURCE="$zstd"}
+      ${zstd:+-DRF_ZSTD_SOURCE="$zstd"} -DRF_NETDEPS="$netdeps"
 ninja -C "$build" -j "$jobs" recomp-force
 
 appdir="$build/AppDir"
@@ -49,13 +52,14 @@ cp "$root/native/LICENSE" "$appdir/usr/share/doc/recomp-force/LICENSE-GPL-3.0.tx
 cp "$root/license.txt" "$appdir/usr/share/doc/recomp-force/LICENSE-GPL-2.0.txt"
 cp "$root/externals/rf-imgui/LICENSE.txt" "$appdir/usr/share/doc/recomp-force/LICENSE-Dear-ImGui.txt"
 cp "$root/native/runtime/shaders/fsr/LICENSE-AMD-FidelityFX.txt" "$appdir/usr/share/doc/recomp-force/"
+for f in "$netdeps"/licenses/*; do cp "$f" "$appdir/usr/share/doc/recomp-force/LICENSE-online-$(basename "$f")"; done   # online rooms' libraries
 if [ -n "$zstd" ]; then cp "$zstd/LICENSE" "$appdir/usr/share/doc/recomp-force/LICENSE-zstd.txt"   # zstd, BSD
 elif [ -f /usr/share/doc/libzstd1/copyright ]; then cp /usr/share/doc/libzstd1/copyright "$appdir/usr/share/doc/recomp-force/LICENSE-zstd.txt"; fi
 cp "$root/tools/package/recomp-force.png" "$appdir/usr/share/icons/hicolor/512x512/apps/recomp-force.png"
 cat > "$appdir/usr/share/applications/recomp-force.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Metroid: Samus Returns
+Name=Metroid Prime: Federation Force
 Comment=recomp-force $version: the game's code built from your own dump, without an emulator
 Exec=recomp-force
 Icon=recomp-force
