@@ -29,6 +29,7 @@
 #include "rf/presentation.h"
 
 extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
+extern "C" int rf_discord_available(void);     // a build with the project's Discord application (runtime/rf/discord.cpp)
 extern "C" int uds_online_available(void);     // online rooms (runtime/uds_online.c)
 extern "C" int uds_online_room(char* code, size_t n, int* players, int* max);
 extern "C" void uds_online_status(char* out, size_t n);
@@ -2434,6 +2435,12 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             row("Show FPS");
             player_changed |= OnOff("##fps", &p.show_fps);
+            if (rf_discord_available()) {   // (runtime/rf/discord.cpp)
+                row("Discord status");
+                player_changed |= OnOff("##discord", &p.discord_presence);
+                Note("Shows on your Discord profile what you are playing (in the menus, on a mission, Blast Ball) and with "
+                     "how many players, through the Discord app on this computer. Nothing else is sent.");
+            }
             row("Menu size");
             player_changed |= ImGui::SliderFloat("##menu", &p.menu_scale, .7f, 1.5f, "%.2f");
             if (e.performance_options) {

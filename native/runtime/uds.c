@@ -994,3 +994,18 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     }
 }
+
+/* Discord Rich Presence (rf/discord.cpp): the players on this copy's Local Play network (0: none), and in *online
+   whether it runs over the internet (a room hosted online, or a host reached through one) */
+int uds_players(int *online) {
+    pthread_mutex_lock(&U);
+    const int st = st_get();
+    const int in = st == US_HOST || st == US_CLIENT || st == US_SPECTATOR;
+    const int n = in ? u.status[0x2C] : 0;
+    int on = in && st != US_HOST && uo_is_addr(&u.host);
+    for (int i = 1; in && st == US_HOST && i < MAX_NODES && !on; i++) on = u.peer_seen[i] > 0 && uo_is_addr(&u.peers[i]);
+    pthread_mutex_unlock(&U);
+    if (in && st == US_HOST && !on) { char code[16]; on = uds_online_room(code, sizeof code, NULL, NULL); }
+    if (online) *online = on;
+    return n;
+}

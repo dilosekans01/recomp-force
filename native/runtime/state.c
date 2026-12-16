@@ -157,6 +157,7 @@ const char *rf_state_message(void) {   /* the newest message once, or NULL */
 /* ---- the file ---- */
 typedef struct { char magic[8]; uint32_t version, flags; uint64_t size, code_hash; } Header;
 
+char rf_state_save_suffix[32];   /* (main.c, PWR_QUICK_SAVE_AT with several times: the next save also named .<suffix>) */
 static void quick_path(char *out, size_t n) {   /* <user>/states/native-quick.state, beside <user>/rf/settings.ini */
     const char *s = rf_settings_file();
     const char *slash = strrchr(s, '/'), *bslash = strrchr(s, '\\');
@@ -167,7 +168,7 @@ static void quick_path(char *out, size_t n) {   /* <user>/states/native-quick.st
 #else
     mkdir(dir, 0755);
 #endif
-    snprintf(out, n, "%s/native-quick.state", dir);
+    snprintf(out, n, "%s/native-quick.state%s%s", dir, rf_state_save_suffix[0] ? "." : "", rf_state_save_suffix);
 }
 
 typedef struct { SBuf body; char path[1100]; } SaveJob;

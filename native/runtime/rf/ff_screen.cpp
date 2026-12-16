@@ -907,8 +907,16 @@ static int HudButtons(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayP
                 e->lit |= q[i].kind == 2 && q[i].additive && q[i].rgba[3] > .5f;
             }
             bs.erase(std::remove_if(bs.begin(), bs.end(), [](const Btn& x) { const float h = x.b[2] - x.b[0], w = x.b[3] - x.b[1]; return h < 40.f || h > 70.f || w < 40.f || w > 70.f; }), bs.end());
+            // (co-op, 2026-12-15, the user: "in the campaign when i hit R3 the map doesn't change. instead it does something
+            // crazy with the bottom screen": four, the team's button between the map near the player and the log; that
+            // left out, the rest are solo's three, and R3 and L3 tap them as there. With three not found R3 had shown the
+            // whole touch screen instead)
+            std::sort(bs.begin(), bs.end(), [](const Btn& a, const Btn& b) { return a.b[0] + a.b[2] < b.b[0] + b.b[2]; });
+            if (bs.size() == 4) {
+                bs.erase(bs.begin() + 1);
+                static bool told; if (!told) { told = true; std::fprintf(stderr, "hud: co-op's touch screen: its team button left out, the log and maps as solo's\n"); }
+            }
             if (bs.size() == 3) {
-                std::sort(bs.begin(), bs.end(), [](const Btn& a, const Btn& b) { return a.b[0] + a.b[2] < b.b[0] + b.b[2]; });
                 int lit = -1;
                 for (int j = 0; j < 3; j++) {
                     hud_tap[j][0].store(std::clamp(static_cast<int>(320.f - (bs[j].b[1] + bs[j].b[3]) * .5f), 1, 318), std::memory_order_relaxed);
@@ -1197,8 +1205,21 @@ extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, R
     // (the loadout before the MODs grid's counts: its slots' numbers have the same key)
     if (screen == kScreenOther && LoadoutShown(q, n)) screen = kScreenLoadout;
     if (screen == kScreenOther && (counts >= 8 || ff_anark_mods_grid())) screen = kScreenMods;
+    // The loadout once READY is pressed in co-op (2026-12-15, the user's clip at 5:22: "duplicate screens or something.
+    // it's not right"): the game slides the gear away and waits for the others, "WAITING FOR EVERYONE TO READY UP"
+    // (8BF57029, in two of the touch screen's movies at once) and a countdown (772D29F0, on both screens). With the gear
+    // gone it was no longer the loadout, and the few pieces left were scaled up to fill the view over the top screen's
+    // panels at the game's size. Now the top screen's panels stay where the loadout has them, its countdown left out, and
+    // the touch screen shows one waiting line with one countdown under them.
+    uint32_t wait_inst = 0, wait_clock = 0;
+    for (int i = 0; i < n; i++) {
+        if (q[i].kind != 4) continue;
+        if (q[i].key == 0x8BF57029u && !wait_inst) wait_inst = q[i].inst;
+        if (q[i].key == 0x772D29F0u && !wait_clock) wait_clock = q[i].button;
+    }
+    const bool waiting = screen == kScreenOther && wait_inst && !pl->dialog;
     preset_on.store(false, std::memory_order_relaxed);
-    top_screen = screen; top_dialog = pl->dialog != 0; top_anchor = false;
+    top_screen = waiting ? kScreenLoadout : screen; top_dialog = pl->dialog != 0; top_anchor = false;
     // the top screen's boxes over a menu: not the title's, the file select's (its list beside the top screen's panel), the
     // results' (beside their box, moved by ff_ui_shift) or a mission's (its pause menu over the commander's messages in
     // play: the menu stays on top); not Blast Ball's Choose Side's (2026-12-14, the user, of "Use [R] to look around" in
@@ -1222,7 +1243,31 @@ extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, R
             const bool dark = a.kind == 2 && a.rgba[0] < .12f && a.rgba[1] < .12f && a.rgba[2] < .12f && a.rgba[3] > .5f && !a.additive;
             if (b[2] < -20.f || b[0] > 260.f || (dark && b[2] - b[0] >= 260.f && b[3] - b[1] < 200.f)) mv[i].keep = 0;
         }
-        if (!pl->dialog && screen == kScreenLoadout) {
+        if (waiting) {   // (see above: the waiting line and its countdown, in a row under the panels)
+            float T[4] = {1e9f, 1e9f, -1e9f, -1e9f}, C[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < n; i++) {
+                const bool text = q[i].inst == wait_inst && q[i].kind == 4, clock = wait_clock && q[i].button == wait_clock;
+                mv[i].keep = text || clock;
+                if (!mv[i].keep) continue;
+                float b[4]; touch_box(i, b);
+                float* u = text ? T : C;
+                u[0] = std::min(u[0], b[0]); u[1] = std::min(u[1], b[1]); u[2] = std::max(u[2], b[2]); u[3] = std::max(u[3], b[3]);
+            }
+            const float S = 1.25f, W = 400.f * k, gap = 6.f;
+            const bool clocked = C[2] > C[0];
+            const float tw = T[3] - T[1], cw = clocked ? C[3] - C[1] : 0.f, row = 64.f;   // (the row's middle, up, the view's units)
+            const float right = (W - (tw + (clocked ? gap + cw : 0.f)) * S) * .5f;   // (the row's right end, in from the view's right)
+            const float tdx = row / S - (T[0] + T[2]) * .5f, tdy = right / S - T[1];
+            const float cdx = clocked ? row / S - (C[0] + C[2]) * .5f : 0.f, cdy = clocked ? (right / S + tw + gap) - C[1] : 0.f;
+            for (int i = 0; i < n; i++) {
+                if (!mv[i].keep) continue;
+                const bool text = q[i].inst == wait_inst && q[i].kind == 4;
+                mv[i].dx = text ? tdx : cdx; mv[i].dy = text ? tdy : cdy;
+            }
+            pl->sx = S; pl->sy = S / k; pl->x0 = pl->y0 = 0; pl->cards = 0;
+            static bool told;
+            if (!told) { told = true; std::fprintf(stderr, "menu: the loadout after READY: one waiting line and its countdown under the panels (the gear gone)\n"); }
+        } else if (!pl->dialog && screen == kScreenLoadout) {
             // The loadout. 2026-12-09 the touch screen whole over the view; 12-10 against its right edge, then its grid as
             // a block there with the port's "MODs" and "Messages" at the bottom-left. Then (2026-12-10, the user's
             // metroid2.png: the panels circled in blue drawn out to the top's corners, the players' bar and READY in red
@@ -2351,8 +2396,8 @@ static int TopLayout(RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* p
         // (Y, the game's toolkit view: "[Y] AMMO DETAILS" (9085FA3F) and a dark fill the screen's size, the mission's
         // panel gone; its frame and the Marine's emblem the game draws otherwise, where it has them (not its movies':
         // not moved): its text where the game has it too, with that frame; its fill left out (it would hide the gear))
-        bool toolkit = false;
-        for (int i = 0; i < n; i++) toolkit |= q[i].kind == 4 && q[i].key == 0x9085FA3Fu;
+        bool toolkit = false; uint32_t top_clock = 0;
+        for (int i = 0; i < n; i++) { toolkit |= q[i].kind == 4 && q[i].key == 0x9085FA3Fu; if (q[i].kind == 4 && q[i].key == 0x772D29F0u) top_clock = q[i].button; }
         loadout_toolkit.store(toolkit, std::memory_order_relaxed);
         int kept = 0; float dim[4] = {0.f, 0.f, 0.f, 0.f};
         for (int i = 0; i < n; i++) {
@@ -2361,6 +2406,8 @@ static int TopLayout(RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* p
             mv[i].keep = 0;
             if (b[3] - b[1] > 800.f) continue;   // (a dark line far past both sides, another movie's: never shown here)
             const RfAnarkQuad& a = q[i];
+            if (a.kind == 4 && a.key == 0x772D29F0u) continue;   // (the countdown after READY: the touch screen's shows)
+            if (top_clock && a.button == top_clock) continue;
             // (the item's "[Y] TOOLKIT" left out: no toolkit (2026-12-10, the user: "remove the Toolkit functionality";
             // ff_menu_input takes Y away there))
             if (a.kind == 4 && a.key == 0x4D9C69B4u) continue;
@@ -3184,15 +3231,22 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         // size, all of one symbol): kept but for its dark fills and that tint, which the card and the wash replace. Sized
         // and placed by its content; the card around that.
         std::vector<uint32_t> holders;
+        // (a countdown with it, as co-op's "Would you like to continue playing?" has, 772D29F0 in its circle: drawn with
+        // it, not part of what places it. It comes a moment after the question, and the dialog was sized and placed again
+        // by both: it jumped, then settled; 2026-12-15, the user's clip at 9:26)
+        uint32_t clock = 0;
         for (int i = 0; i < n; i++)
-            if ((q[i].layer & 31) == dialog_layer && q[i].kind == 4 && q[i].button) holders.push_back(q[i].button);
+            if ((q[i].layer & 31) == dialog_layer && q[i].kind == 4 && q[i].key == 0x772D29F0u) clock = q[i].button ? q[i].button : 1u;
+        for (int i = 0; i < n; i++)
+            if ((q[i].layer & 31) == dialog_layer && q[i].kind == 4 && q[i].button && q[i].button != clock) holders.push_back(q[i].button);
         float u[4] = {1e9f, 1e9f, -1e9f, -1e9f}, fr[4] = {1e9f, 1e9f, -1e9f, -1e9f};   // (fr: its frame's art)
         int kept = 0;
         for (int i = 0; i < n; i++) {
             if ((q[i].layer & 31) != dialog_layer) continue;
             float b[4]; bounds(i, b);
             mv[i] = RfOverlayMove{};
-            const bool content = q[i].kind == 4 || (q[i].button && std::find(holders.begin(), holders.end(), q[i].button) != holders.end());
+            const bool timer = (q[i].kind == 4 && q[i].key == 0x772D29F0u) || (clock > 1u && q[i].button == clock);
+            const bool content = !timer && (q[i].kind == 4 || (q[i].button && std::find(holders.begin(), holders.end(), q[i].button) != holders.end()));
             const bool tint = b[2] - b[0] >= 200.f && b[3] - b[1] >= 280.f;
             const bool fill = q[i].kind == 2 && q[i].rgba[0] < .05f && q[i].rgba[1] < .05f && q[i].rgba[2] < .05f;
             if (!content && (tint || fill)) continue;
@@ -3366,14 +3420,47 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         }
         if (own[0] && (own[1] || own[2])) {
             match_over = true;
+            // (should the title's symbol be the whole panel, backdrop and frame with it: then the title's text alone)
+            float tb[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < n; i++) if (mv[i].keep && q[i].button == own[0]) { float b[4]; bounds(i, b); tb[0] = std::min(tb[0], b[0]); tb[1] = std::min(tb[1], b[1]); tb[2] = std::max(tb[2], b[2]); tb[3] = std::max(tb[3], b[3]); }
+            const bool title_text = tb[2] - tb[0] > 150.f || tb[3] - tb[1] > 300.f;
             kept = 0; u[0] = u[1] = 1e9f; u[2] = u[3] = -1e9f;
             for (int i = 0; i < n; i++) {
                 if (!mv[i].keep) continue;
-                if ((q[i].layer & 31) == layer && q[i].button != own[0] && q[i].button != own[1] && q[i].button != own[2]) { mv[i].keep = 0; continue; }
+                // (and other movies' pieces: only Match Over's own)
+                if ((q[i].layer & 31) != layer || (q[i].button != own[0] && q[i].button != own[1] && q[i].button != own[2])) { mv[i].keep = 0; continue; }
+                if (title_text && q[i].button == own[0] && !(q[i].kind == 4 && q[i].key == kMatchOver)) { mv[i].keep = 0; continue; }
                 float b[4]; bounds(i, b);
                 kept++;
                 u[0] = std::min(u[0], b[0]); u[1] = std::min(u[1], b[1]); u[2] = std::max(u[2], b[2]); u[3] = std::max(u[3], b[3]);
             }
+        }
+    }
+    // The co-op pause (2026-12-15, the user's clip at 6:11: "the pause ... there's something not right there"): its own
+    // movie only ("Resume mission" D193CD89, "Mute Team Audio" 75CFB97C). The game plays on under it, and the HUD's touch
+    // screen stays: its map's picture (a 256 x 256 the game draws the map into, which then held a copy of the world) and
+    // its frame's bars were taken for the menu and centered with it, a framed picture behind the buttons and blue bars
+    // beside them. On a dark card (nothing of the game's behind it: the world in play shows through)
+    bool coop_pause = false;
+    {
+        int layer = -1; bool team = false;
+        for (int i = 0; i < n; i++) {
+            if (!mv[i].keep || q[i].kind != 4) continue;
+            if (q[i].key == 0xD193CD89u && layer < 0) layer = q[i].layer & 31;
+            team |= q[i].key == 0x75CFB97Cu;
+        }
+        if (layer >= 0 && team) {
+            coop_pause = true;
+            kept = 0; u[0] = u[1] = 1e9f; u[2] = u[3] = -1e9f;
+            for (int i = 0; i < n; i++) {
+                if (!mv[i].keep) continue;
+                if ((q[i].layer & 31) != layer) { mv[i].keep = 0; continue; }
+                float b[4]; bounds(i, b);
+                kept++;
+                u[0] = std::min(u[0], b[0]); u[1] = std::min(u[1], b[1]); u[2] = std::max(u[2], b[2]); u[3] = std::max(u[3], b[3]);
+            }
+            static bool told;
+            if (!told) { told = true; std::fprintf(stderr, "menu: the co-op pause: its own menu alone, on a card (the HUD's touch screen under it left out)\n"); }
         }
     }
     if (!kept || !(u[2] > u[0]) || !(u[3] > u[1])) {   // nothing but a dialog (or nothing)
@@ -3408,11 +3495,16 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         bool side = match_over;
         for (int i = 0; i < n && !side; i++) side = mv[i].keep && q[i].kind == 4 && (q[i].key == kRetry || q[i].key == kQuit);
         // in the view's pixels (its 400 k across): the box 400 b, the menu wide s, three margins
-        const float W = 400.f * k - 3.f * kMenuMargin, cap = 240.f * .85f / tall;
+        // Match Over in a narrower view than 21:9 (2026-12-15, the user's clip at 16:56 at 1.95:1, "that screen is all
+        // messed up with bottom and top screens overlapping"): the box went under 75% there, and the menu over it. Its
+        // box may go down to 55% (its scores stay readable), the menu to 45%; its height its own (it is centered on its
+        // own middle, and its title lies at the touch screen's top edge: twice its distance from the middle was 238)
+        const float own_tall = match_over ? u[2] - u[0] : tall, b_min = match_over ? .55f : .75f, s_min = match_over ? .45f : .55f;
+        const float W = 400.f * k - 3.f * kMenuMargin, cap = 240.f * .85f / own_tall;
         float b = W / (400.f + wide), s = b;
         if (s > cap) { s = cap; b = (W - wide * s) / 400.f; }
         if (b > 1.f) { b = 1.f; s = std::min({(W - 400.f) / wide, cap, 1.4f}); }
-        if (side && b >= .75f && s >= .55f) {
+        if (side && b >= b_min && s >= s_min) {
             const float m = kMenuMargin / k, box = 400.f * b / k;   // (the buffer's units across: the view's pixels over k)
             const float d = 200.f - box * .5f - m;                  // the box's move: to the view's left edge (the buffer's high y)
             const float mid = (m + (400.f - 2.f * m - box)) * .5f;  // the room's middle, from the view's right edge to the box
@@ -4019,13 +4111,13 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
     const float x0 = 120.f - 120.f * sx, y0 = 200.f - 160.f * sy;
     pl->sx = sx; pl->sy = sy; pl->x0 = static_cast<int>(std::lround(x0)); pl->y0 = static_cast<int>(std::lround(y0));
     pl->cards = 0; pl->card_rgba[3] = 0.f;
-    if (controls) {   // the card: the size it is placed at, a margin around (the buffer's pixels)
-        const float m = 4.f;
+    if (controls || coop_pause) {   // the card: the size it is placed at, a margin around (the buffer's pixels)
+        const float m = coop_pause ? 8.f : 4.f;
         float* c = pl->card[0];
         c[0] = std::max(0.f, pl->x0 + (120.f - tall * .5f) * sx - m); c[2] = std::min(240.f, pl->x0 + (120.f + tall * .5f) * sx + m);
         c[1] = std::max(0.f, pl->y0 + (160.f - wide * .5f) * sy - m / k); c[3] = std::min(400.f, pl->y0 + (160.f + wide * .5f) * sy + m / k);
         pl->cards = 1;
-        pl->card_rgba[0] = 0.f; pl->card_rgba[1] = .01f; pl->card_rgba[2] = .03f; pl->card_rgba[3] = .85f;
+        pl->card_rgba[0] = 0.f; pl->card_rgba[1] = .01f; pl->card_rgba[2] = .03f; pl->card_rgba[3] = coop_pause ? .7f : .85f;
     }
     menu_sx.store(sx, std::memory_order_relaxed); menu_sy.store(sy, std::memory_order_relaxed);
     menu_x0.store(static_cast<float>(pl->x0), std::memory_order_relaxed); menu_y0.store(static_cast<float>(pl->y0), std::memory_order_relaxed);
