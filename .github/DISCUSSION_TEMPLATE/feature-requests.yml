@@ -25,5 +25,5 @@ body:
     id: version
     attributes:
       label: Recomp Force version
-      description: At the bottom of the launcher's Game tab, e.g. "recomp-force 0.1.0".
-      placeholder: "0.1.0"
+      description: At the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.1".
+      placeholder: "0.0.1"
