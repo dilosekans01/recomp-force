@@ -13,7 +13,8 @@
  * address; the join, the players and the game's packets then go through the link as they go through UDP otherwise.
  * The host's room is opened and kept current from uds.c's network thread (uo_tick, once a second): no hook in the
  * game's commands.
- * Settings (rf.h): online_mode (0 off, 1 direct first, 2 relay only), online_public (listed for everyone), room_code (a
+ * Settings (rf.h): online_mode (0 off, 1 direct first, 2 relay only: the default since 2026-12-15, the user: "Most people
+ * will probably use the private relay"), online_public (listed for everyone), room_code (a
  * room to join). Tests: PWR_UDS_ONLINE=0|1|2, PWR_UDS_PUBLIC=0|1, PWR_UDS_ROOM=<code>, PWR_UDS_ROOM_FILE=<path> (a
  * player reads the code there), PWR_UDS_CODE_FILE=<path> (a host writes its code there: the log never shows a whole
  * code), PWR_UDS_SERVICE=<wss url>.

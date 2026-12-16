@@ -89,7 +89,7 @@ struct PlayerSettings {
     int language = 1; ///< The game's text: a 3DS system language, one of Languages (recomp-force)
     std::string player_name; ///< recomp-force: the player's name in the game (under the Mech, in the lobby), up to 10 characters; empty: "Player"
     std::string join_address; ///< recomp-force: local play over the internet: hosts to look for besides this network's, "host[:port],..." (uds.c)
-    int online_mode = 1;      ///< recomp-force: online rooms (uds_online.c): 0 off, 1 direct first, 2 relay only
+    int online_mode = 2;      ///< recomp-force: online rooms (uds_online.c): 0 off, 1 direct first, 2 relay only (the default: the private relay)
     bool online_public = false; ///< recomp-force: this copy's online rooms listed for everyone (else joined by code)
     std::string room_code;    ///< recomp-force: an online room to join, by its code (empty: the public rooms show)
     int amiibo = 0x3FF; ///< recomp-force: the amiibo counted as scanned, by rf/amiibo.h Figures' index (all by default)
@@ -502,6 +502,7 @@ private:
     void DrawControlHints(float width, float height);
     void DrawMenu(float scale, bool appearing);
     void DrawHint(float scale, float width, float height);
+    void DrawOnlineHelp(float scale, float width, float height);   ///< recomp-force: Local Play's help for online play, the room's code
     void DrawFps(float scale, float width);
     /// One frame of the menu up to ImGui::Render, after the backend's `new_frame`; the backend then draws it.
     void BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_frame)());
