@@ -48,6 +48,7 @@ void nr_pc_route(int pc, char *out, size_t n, int *rtt_ms);
 bool nr_next(NrEvent *ev);                      // one event (false: none)
 intptr_t nr_wake_socket(void);                  // readable while events wait (for netplay.c's select / poll)
 void nr_wake_drain(void);
+void nr_shutdown(void);                         // the program's end: links closed, callbacks stopped
 
 #ifdef __cplusplus
 }
