@@ -444,7 +444,8 @@ static void *watchdog(void *arg) {
             fprintf(stderr, "watchdog: %s has been %s for %.0f s%s\n", stage_name[i], w, t - since, times[i] > 1 ? " (still)" : "");
             stages_print();
             fflush(stderr);   /* (before the reports: they read the game's state as it is) */
-            if (g_booted && times[i] == 1) { k_hang_report(); gsp_hang_report(); }
+            extern int pica_vk_preloading(void);   /* (the saved shaders being built before the game draws: slow, not stuck) */
+            if (g_booted && times[i] == 1 && !pica_vk_preloading()) { k_hang_report(); gsp_hang_report(); }
             fflush(stderr);
         }
     }
@@ -913,6 +914,7 @@ int main(int argc, char **argv) {
     }
     if (!settings) settings = exists("user/rf/settings.ini") ? "user/rf/settings.ini" : "../rf/settings.ini";
     rf_settings_load(settings);
+    { extern void pica_vk_preload_wait(int on); extern int rf_settings_precompile_shaders(void); pica_vk_preload_wait(rf_settings_precompile_shaders()); }   /* (Precompile shaders) */
     { extern void rf_cpu_speed_init(int on); extern int rf_settings_full_cpu_speed(void); rf_cpu_speed_init(rf_settings_full_cpu_speed()); }   /* SteamOS (cpu_speed.c) */
     rf_discord_start(0);   /* Discord Rich Presence, when the player's setting has it (rf/discord.cpp) */
     {   /* the game mods and texture packs, found as the launcher finds them: <user>/mods, <user>/rf/settings.ini */

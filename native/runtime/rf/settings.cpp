@@ -81,6 +81,7 @@ void PlayerSettings::Load(const std::string& path) {
     number("hdr_peak", hdr_peak);
     number("hdr_paper", hdr_paper);
     flag("fxaa", fxaa);
+    flag("precompile_shaders", precompile_shaders);
     flag("smooth_packs", smooth_packs);
     number("brightness", brightness);
     number("contrast", contrast);
@@ -170,6 +171,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("hdr_peak", hdr_peak);
     number("hdr_paper", hdr_paper);
     flag("fxaa", fxaa);
+    flag("precompile_shaders", precompile_shaders);
     flag("smooth_packs", smooth_packs);
     number("brightness", brightness);
     number("contrast", contrast);
@@ -238,6 +240,7 @@ extern "C" int rf_settings_load(const char* path) {
 }
 
 extern "C" const char* rf_settings_player_name(void) { return player_name.c_str(); }
+extern "C" int rf_settings_precompile_shaders(void) { return MSR::GetOverlay().GetPlayerSettings().precompile_shaders ? 1 : 0; }   // (main.c)
 extern "C" int rf_settings_full_cpu_speed(void) { return MSR::GetOverlay().GetPlayerSettings().full_cpu_speed ? 1 : 0; }   // (cpu_speed.c, main.c)
 
 // local play (uds.c): the hosts the menu's Join address names, as set now (a change counts from the next search)

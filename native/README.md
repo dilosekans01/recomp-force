@@ -417,6 +417,8 @@ tests). Tested on Windows with an RTX 5090 at 1x-10x internal resolution (4K = 9
   (with `pwr_pipelines.bin`, the driver's cache, about 15 ms), so an effect seen in an earlier session no longer waits
   for its shaders. A file from another build of the shader generators is dropped and written again;
   `--preload-shaders=off` (the launcher's "Preload shaders") leaves it alone.
+  With the Display tab's **Precompile shaders** (on by default) they are all built before the game draws, as in the
+  other 3DS ports, with a panel that shows how far; off, they are built while the game goes on.
 
 **The internal resolution** (1x-10x; 9x = 2160p/4K) reaches the screen: the game renders its scene into a 240x400
 target and TextureCopies it into a 256x512 texture its final composite samples. `pica_vk_texture_copy` makes that copy
