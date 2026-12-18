@@ -1858,9 +1858,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // The pages shown, by their numbers below: REPORT (a bug report sent to GitHub with a session's log) in the launcher
     // and the game's menu when it can; CHEATS with Federation Force's own (2026-12-10: health, AUX ammo, the mission's
     // time; native/runtime/rf/ff_patches.cpp). `tab` is a page's number.
-    int pages[8], TabCount = 0;
-    for (int i = 0; i < 8; ++i) {
-        if (i != 7 || l.report_tab) pages[TabCount++] = i;
+    int pages[9], TabCount = 0;
+    for (int i = 0; i < 9; ++i) {
+        if (i != 8 || l.report_tab) pages[TabCount++] = i;
     }
     int at = 0;
     while (at < TabCount && pages[at] != tab) ++at;
@@ -1938,7 +1938,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // PageUp / PageDown (above) or a click change it; focus stays in the page.
     if (requested_tab >= 0) tab = requested_tab;
     {
-        static constexpr const char* names[8] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "REPORT"};
+        static constexpr const char* names[9] = {"GAME", "DISPLAY", "HUD", "CONTROLS", "MODS", "TEXTURES", "CHEATS", "CO-OP", "REPORT"};
         ImDrawList* draw = ImGui::GetWindowDrawList();
         float px = 17.f * scale, track = 2.5f * scale;
         const float pad = 14.f * scale, h = 36.f * scale;
@@ -2024,109 +2024,6 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     player_changed = true;
                 }
                 Note("The game's text. The North American game has these three.");
-            }
-            {   // The player's name (2026-12-09): the game's screen name, under the Mech and in the lobby. Typed only once
-                // chosen (A, Enter or a click): a Steam Deck's keyboard comes up then, not when the row is reached
-                // (overlay_host.cpp starts the text input only while a field is typed in, as Red Two does); A or Enter
-                // keeps it, B or Esc puts it back
-                static char name[64];
-                static bool editing = false;
-                if (!editing) std::snprintf(name, sizeof name, "%s", p.player_name.c_str());
-                row("Player name");
-                ImGui::InputTextWithHint("##playername", "Player", name, sizeof name, ImGuiInputTextFlags_CallbackEdit, LimitName); ChooseToType();
-                {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
-                    static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
-                    static int was = -1;
-                    const int now = ImGui::IsItemActive() ? 2 : ImGui::IsItemFocused() ? 1 : 0;
-                    if (trace && now != was) std::fprintf(stderr, "overlay: the name field %s\n", now == 2 ? "typed in" : now ? "reached" : "left");
-                    was = now;
-                }
-                editing = ImGui::IsItemActive();
-                if (ImGui::IsItemDeactivated()) {
-                    std::string typed = name;
-                    while (!typed.empty() && typed.back() == ' ') typed.pop_back();
-                    while (!typed.empty() && typed.front() == ' ') typed.erase(typed.begin());
-                    if (typed != p.player_name) {
-                        p.player_name = typed;
-                        player_changed = true;
-                    }
-                }
-                Note(l.active ? "Shown under your Mech and in the game's lobby, up to 10 characters (empty: Player)."
-                              : "Shown under your Mech and in the game's lobby, up to 10 characters (empty: Player). The "
-                                "game reads it as it starts: a change shows from the next start.");
-            }
-            {   // Local play over the internet (2026-12-14): the hosts a search asks besides this network's (uds.c), typed as
-                // the name is (chosen first, A or Enter keeps it, B or Esc puts it back)
-                static char addr[256];
-                static bool editing = false;
-                if (!editing) std::snprintf(addr, sizeof addr, "%s", p.join_address.c_str());
-                row("Join address");
-                ImGui::InputTextWithHint("##joinaddress", "the host's address", addr, sizeof addr); ChooseToType();
-                {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
-                    static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
-                    static int was = -1;
-                    const int now = ImGui::IsItemActive() ? 2 : ImGui::IsItemFocused() ? 1 : 0;
-                    if (trace && now != was) std::fprintf(stderr, "overlay: the join address field %s\n", now == 2 ? "typed in" : now ? "reached" : "left");
-                    was = now;
-                }
-                editing = ImGui::IsItemActive();
-                if (ImGui::IsItemDeactivated()) {
-                    std::string typed = addr;
-                    while (!typed.empty() && typed.back() == ' ') typed.pop_back();
-                    while (!typed.empty() && typed.front() == ' ') typed.erase(typed.begin());
-                    if (typed != p.join_address) {
-                        p.join_address = typed;
-                        player_changed = true;
-                    }
-                }
-                Note("Local play finds the players on this network by itself. To join one over the internet, type the "
-                     "host's address here (several: separate them with commas), then refresh the game list. The host's "
-                     "router must forward UDP port 46110 to the host's computer.");
-            }
-            {   // Online rooms (2026-12-15, runtime/uds_online.c): local play over the internet through the port's room
-                // service, no router setup; the code field is typed as the name is
-                static const char* const modes[] = {"Off: this network only", "On: direct first, else the relay",
-                                                    "On: private relay"};
-                row("Online play");
-                if (ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
-                if (!uds_online_available()) Note("This build has no online play.");
-                else Note("Local play over the internet with no router setup. A game you host gets a room code to give "
-                          "your friends. The private relay (Cloudflare's) carries everyone's play and keeps their "
-                          "addresses private; direct first connects players straight to each other when it can (they "
-                          "can then see each other's IP address) and may save a little ping."); 
-                if (p.online_mode && uds_online_available()) {
-                    static char code[16];
-                    static bool editing = false;
-                    if (!editing) std::snprintf(code, sizeof code, "%s", p.room_code.c_str());
-                    row("Room code");
-                    ImGui::InputTextWithHint("##roomcode", "a friend's room code", code, sizeof code, ImGuiInputTextFlags_CharsUppercase); ChooseToType();
-                    editing = ImGui::IsItemActive();
-                    if (ImGui::IsItemDeactivated()) {
-                        std::string typed;
-                        for (const char* c = code; *c; ++c)
-                            if ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z')) typed += *c;
-                        if (typed != p.room_code) {
-                            p.room_code = typed;
-                            player_changed = true;
-                        }
-                    }
-                    Note("To join a friend's room, type the code their menu shows, then refresh the game's Local Play "
-                         "list: the room shows up there. Leave it empty to see the public rooms instead.");
-                    row("Public rooms");
-                    player_changed |= OnOff("List the games I host for everyone##onlinepublic", &p.online_public);
-                    Note("On: the games you host show up in every player's Local Play list. Off: only players with the "
-                         "code can join.");
-                    char room[8] = "";
-                    int players = 0, max = 0;
-                    if (uds_online_room(room, sizeof room, &players, &max)) {
-                        row("Your room");
-                        ImGui::Text("%s   (%d of %d players)", room, players, max);
-                        Note("Give this code to the friends you want to play with.");
-                    }
-                    char status[96] = "";
-                    uds_online_status(status, sizeof status);
-                    if (status[0]) Note((std::string("The room service: ") + status + ".").c_str());
-                }
             }
             row("Volume");
             emulator_changed |= ImGui::SliderInt("##volume", &e.volume, 0, 100, "%d%%");
@@ -2601,7 +2498,115 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             Note("The mission's clock stays at 00:00:00.");
             end_tab_item();
         }
-        if (l.report_tab && tab_item("Report", 7)) {
+        if (tab_item("Co-op", 7)) {   // local play and online rooms (2026-12-17: out of GAME, as the other 3DS ports have it)
+            Note("Play with your friends: on this network by itself, by the host's address, or online through a room code.");
+            {   // The player's name (2026-12-09): the game's screen name, under the Mech and in the lobby. Typed only once
+                // chosen (A, Enter or a click): a Steam Deck's keyboard comes up then, not when the row is reached
+                // (overlay_host.cpp starts the text input only while a field is typed in, as Red Two does); A or Enter
+                // keeps it, B or Esc puts it back
+                static char name[64];
+                static bool editing = false;
+                if (!editing) std::snprintf(name, sizeof name, "%s", p.player_name.c_str());
+                row("Player name");
+                ImGui::InputTextWithHint("##playername", "Player", name, sizeof name, ImGuiInputTextFlags_CallbackEdit, LimitName); ChooseToType();
+                default_focus();
+                {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
+                    static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
+                    static int was = -1;
+                    const int now = ImGui::IsItemActive() ? 2 : ImGui::IsItemFocused() ? 1 : 0;
+                    if (trace && now != was) std::fprintf(stderr, "overlay: the name field %s\n", now == 2 ? "typed in" : now ? "reached" : "left");
+                    was = now;
+                }
+                editing = ImGui::IsItemActive();
+                if (ImGui::IsItemDeactivated()) {
+                    std::string typed = name;
+                    while (!typed.empty() && typed.back() == ' ') typed.pop_back();
+                    while (!typed.empty() && typed.front() == ' ') typed.erase(typed.begin());
+                    if (typed != p.player_name) {
+                        p.player_name = typed;
+                        player_changed = true;
+                    }
+                }
+                Note(l.active ? "Shown under your Mech and in the game's lobby, up to 10 characters (empty: Player)."
+                              : "Shown under your Mech and in the game's lobby, up to 10 characters (empty: Player). The "
+                                "game reads it as it starts: a change shows from the next start.");
+            }
+            {   // Local play over the internet (2026-12-14): the hosts a search asks besides this network's (uds.c), typed as
+                // the name is (chosen first, A or Enter keeps it, B or Esc puts it back)
+                static char addr[256];
+                static bool editing = false;
+                if (!editing) std::snprintf(addr, sizeof addr, "%s", p.join_address.c_str());
+                row("Join address");
+                ImGui::InputTextWithHint("##joinaddress", "the host's address", addr, sizeof addr); ChooseToType();
+                {   // PWR_RF_NAV_TRACE=1 (a test): when the field is reached and chosen
+                    static const bool trace = std::getenv("PWR_RF_NAV_TRACE") != nullptr;
+                    static int was = -1;
+                    const int now = ImGui::IsItemActive() ? 2 : ImGui::IsItemFocused() ? 1 : 0;
+                    if (trace && now != was) std::fprintf(stderr, "overlay: the join address field %s\n", now == 2 ? "typed in" : now ? "reached" : "left");
+                    was = now;
+                }
+                editing = ImGui::IsItemActive();
+                if (ImGui::IsItemDeactivated()) {
+                    std::string typed = addr;
+                    while (!typed.empty() && typed.back() == ' ') typed.pop_back();
+                    while (!typed.empty() && typed.front() == ' ') typed.erase(typed.begin());
+                    if (typed != p.join_address) {
+                        p.join_address = typed;
+                        player_changed = true;
+                    }
+                }
+                Note("Local play finds the players on this network by itself. To join one over the internet, type the "
+                     "host's address here (several: separate them with commas), then refresh the game list. The host's "
+                     "router must forward UDP port 46110 to the host's computer.");
+            }
+            {   // Online rooms (2026-12-15, runtime/uds_online.c): local play over the internet through the port's room
+                // service, no router setup; the code field is typed as the name is
+                static const char* const modes[] = {"Off: this network only", "On: direct first, else the relay",
+                                                    "On: private relay"};
+                row("Online play");
+                if (ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
+                if (!uds_online_available()) Note("This build has no online play.");
+                else Note("Local play over the internet with no router setup. A game you host gets a room code to give "
+                          "your friends. The private relay (Cloudflare's) carries everyone's play and keeps their "
+                          "addresses private; direct first connects players straight to each other when it can (they "
+                          "can then see each other's IP address) and may save a little ping."); 
+                if (p.online_mode && uds_online_available()) {
+                    static char code[16];
+                    static bool editing = false;
+                    if (!editing) std::snprintf(code, sizeof code, "%s", p.room_code.c_str());
+                    row("Room code");
+                    ImGui::InputTextWithHint("##roomcode", "a friend's room code", code, sizeof code, ImGuiInputTextFlags_CharsUppercase); ChooseToType();
+                    editing = ImGui::IsItemActive();
+                    if (ImGui::IsItemDeactivated()) {
+                        std::string typed;
+                        for (const char* c = code; *c; ++c)
+                            if ((*c >= '0' && *c <= '9') || (*c >= 'A' && *c <= 'Z')) typed += *c;
+                        if (typed != p.room_code) {
+                            p.room_code = typed;
+                            player_changed = true;
+                        }
+                    }
+                    Note("To join a friend's room, type the code their menu shows, then refresh the game's Local Play "
+                         "list: the room shows up there. Leave it empty to see the public rooms instead.");
+                    row("Public rooms");
+                    player_changed |= OnOff("List the games I host for everyone##onlinepublic", &p.online_public);
+                    Note("On: the games you host show up in every player's Local Play list. Off: only players with the "
+                         "code can join.");
+                    char room[8] = "";
+                    int players = 0, max = 0;
+                    if (uds_online_room(room, sizeof room, &players, &max)) {
+                        row("Your room");
+                        ImGui::Text("%s   (%d of %d players)", room, players, max);
+                        Note("Give this code to the friends you want to play with.");
+                    }
+                    char status[96] = "";
+                    uds_online_status(status, sizeof status);
+                    if (status[0]) Note((std::string("The room service: ") + status + ".").c_str());
+                }
+            }
+            end_tab_item();
+        }
+        if (l.report_tab && tab_item("Report", 8)) {
             if (fresh) {
                 Act(OverlayAction::Kind::LauncherReportLogs);   // (the logs as they are now)
                 report_logs_pending = l.report_logs.empty();     // (the game's menu reads them when the tab first opens)
