@@ -69,6 +69,7 @@ struct PlayerSettings {
     float hdr_peak = 0.f;  ///< HDR: the brightest highlights in nits, 0 = the display's peak
     float hdr_paper = 0.f; ///< HDR: the game's white in nits, 0 = Windows' SDR content brightness
     bool fxaa = false;          ///< FXAA on the game's picture at its internal resolution (#51)
+    bool precompile_shaders = true;  ///< The shaders of earlier sessions built before the game draws (else while it plays); from the next start
     bool smooth_packs = false;  ///< Texture packs' textures filtered smoothly where the game filters its own sharply (#51)
     float brightness = 1.f;     ///< The picture's brightness, contrast and saturation, 1 = as drawn (#25; 0.5..1.5)
     float contrast = 1.f;

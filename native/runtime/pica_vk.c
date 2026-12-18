@@ -2324,6 +2324,34 @@ void pica_vk_saves_wait(void) {
    the player took it for a game that does not start (2026-12-15). A draw whose pipeline is still being built uses its
    generic one meanwhile (pipeline_for). */
 static int *preload_idx; static int preload_n; static atomic_int preload_next, preload_left; static double preload_t0; static uint32_t preload_vs;
+/* The player's Precompile shaders (on unless turned off: rf/settings.cpp, main.c): all of them built before the game draws, as
+   the other 3DS ports do, so no effect stutters the first time it shows; the overlay shows how far (src/rf/overlay.cpp,
+   DrawShaderBuild), so a long rebuild (after an update whose shaders changed, or a driver update) never looks like a game that
+   does not start. Off: built while the game goes on, as below. PWR_VK_PRELOAD_DELAY_US=<us>: each pipeline that much slower
+   (a test). */
+void k_sleep_ns(int64_t ns);   /* (kernel.c) */
+static int preload_wait = 1; static atomic_int preload_done, preload_all;
+void pica_vk_preload_wait(int on) { preload_wait = on; }
+int pica_vk_preload_progress(int *done, int *all) {   /* (while the game waits for them, after its first second) */
+    const int n = atomic_load(&preload_all);
+    if (!n || now_ms() - preload_t0 < 1000.0) return 0;
+    *done = atomic_load(&preload_done); *all = n;
+    return 1;
+}
+int pica_vk_preloading(void) { return atomic_load(&preload_all) != 0; }   /* (main.c's watchdog: slow, not stuck) */
+static void *preload_worker_first(void *arg) {   /* (Precompile shaders: before the game draws) */
+    (void)arg;
+    static int delay = -1;
+    if (delay < 0) { const char *e = getenv("PWR_VK_PRELOAD_DELAY_US"); delay = e ? atoi(e) : 0; }
+    for (int i; (i = atomic_fetch_add(&preload_next, 1)) < preload_n;) {
+        Pipe *e = &pipes[preload_idx[i]];
+        e->p = make_pipeline(&e->k);
+        atomic_store_explicit(&e->ready, 1, memory_order_release);
+        atomic_fetch_add(&preload_done, 1);
+        if (delay > 0) k_sleep_ns((int64_t)delay * 1000);
+    }
+    return NULL;
+}
 static void *preload_worker(void *arg) {
     (void)arg;
     k_background_thread();
@@ -2382,6 +2410,20 @@ static void seed_load(void) {
         preload_idx[preload_n++] = (int)(e - pipes);
     }
     fclose(f);
+    if (preload_wait && preload_n > 0) {   /* the player's Precompile shaders: all of them now, on all but one of the processor's threads */
+        int cpus = k_cpu_threads() - 1; if (cpus < 4) cpus = 4; if (cpus > 12) cpus = 12;
+        pthread_t th[12]; int n = preload_n > 64 ? cpus : 1;
+        preload_t0 = t0; atomic_store(&preload_next, 0); atomic_store(&preload_done, 0); atomic_store(&preload_all, preload_n);
+        const char *was = stage_set(STAGE_GX, "building the saved shaders (Precompile shaders)");
+        for (int i = 0; i < n; i++) if (pthread_create(&th[i], NULL, preload_worker_first, NULL)) { n = i; break; }
+        if (!n) preload_worker_first(NULL);
+        for (int i = 0; i < n; i++) pthread_join(th[i], NULL);
+        atomic_store(&preload_all, 0);
+        stage_set(STAGE_GX, was);
+        free(preload_idx); preload_idx = NULL;
+        fprintf(stderr, "pica_vk: preloaded %u vertex shaders and %d pipelines in %.0f ms on %d threads, before the game drew (Precompile shaders)\n", vs_ok, preload_n, now_ms() - t0, n);
+        return;
+    }
     int nt = preload_n > 64 ? 4 : preload_n > 0 ? 1 : 0;
     if (nt > 1 && k_cpu_threads() < 8) nt = k_cpu_threads() / 2 > 1 ? k_cpu_threads() / 2 : 1;
     preload_t0 = t0; preload_vs = vs_ok;

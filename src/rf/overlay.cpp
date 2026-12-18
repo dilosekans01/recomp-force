@@ -996,6 +996,40 @@ void Overlay::Shutdown() {
     backend_ready = false;
 }
 
+/// While the game waits for its saved shaders (Precompile shaders: native/runtime/pica_vk.c, once a start has taken a second), how
+/// far it is, in Federation Force's own box
+extern "C" int pica_vk_preload_progress(int* done, int* all);
+static void DrawShaderBuild(float scale, float width, float height) {
+    int done = 0, all = 0;
+    if (!pica_vk_preload_progress(&done, &all) || all <= 0) return;
+    const float part = std::clamp(static_cast<float>(done) / static_cast<float>(all), 0.f, 1.f);
+    auto* draw = ImGui::GetForegroundDrawList();
+    ImFont* font = ImGui::GetFont();
+    ImFont* big = Theme::title_font ? Theme::title_font : font;
+    const float w = std::min(width * .8f, 520.f * scale), pad = 22.f * scale, head = 20.f * scale, num = 44.f * scale, small = 15.f * scale;
+    const float bar = 14.f * scale, h = pad * 2.f + head + num + bar + small * 2.f + 26.f * scale;
+    const ImVec2 a{(width - w) * .5f, (height - h) * .5f}, b{a.x + w, a.y + h};
+    Theme::Panel(draw, a, b, 14.f * scale, Theme::PanelTop, Theme::PanelBottom, Theme::Cyan, std::max(1.f, scale));
+    const auto centered = [&](ImFont* f, float size, float y, ImU32 color, const char* s) {
+        const ImVec2 t = f->CalcTextSizeA(size, FLT_MAX, 0.f, s);
+        draw->AddText(f, size, {(width - t.x) * .5f, y}, color, s);
+    };
+    float y = a.y + pad;
+    centered(big, head, y, Theme::Orange, "PREPARING SHADERS");
+    y += head + 4.f * scale;
+    char pct[16];
+    std::snprintf(pct, sizeof pct, "%d%%", static_cast<int>(part * 100.f));
+    centered(big, num, y, Theme::TextLight, pct);
+    y += num + 8.f * scale;
+    const ImVec2 ba{a.x + pad, y}, bb{b.x - pad, y + bar};
+    draw->AddRectFilled(ba, bb, IM_COL32(6, 6, 8, 255), bar * .5f);
+    if (part > 0.f) draw->AddRectFilled(ba, {ba.x + std::max(bar, (bb.x - ba.x) * part), bb.y}, Theme::Cyan, bar * .5f);
+    draw->AddRect(ba, bb, Theme::Fade(Theme::Cyan, .55f), bar * .5f, 0, std::max(1.f, scale));
+    y += bar + 10.f * scale;
+    centered(font, small, y, Theme::TextDim, "Long only the first time after an update or a driver update.");
+    centered(font, small, y + small + 2.f * scale, Theme::TextDim, "The game starts as soon as this is done.");
+}
+
 void Overlay::Draw(VkCommandBuffer command, std::uint32_t width, std::uint32_t height) {
     if (!backend_ready || opengl) {
         return;
@@ -1079,13 +1113,16 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     new_frame();
     ImGui::NewFrame();
     const bool launching = launcher_active.load();   // the launcher: no game behind the menu
-    if (!launching) {
+    int built = 0, to_build = 0;
+    const bool building = !launching && pica_vk_preload_progress(&built, &to_build);   // (nothing to press while the shaders are built)
+    if (!launching && !building) {
         DrawHint(scale, static_cast<float>(width), static_cast<float>(height));
         if (!show) DrawOnlineHelp(scale, static_cast<float>(width), static_cast<float>(height));
     }
-    if (!show) {
+    if (!show && !building) {
         DrawControlHints(static_cast<float>(width), static_cast<float>(height));
     }
+    if (!launching) DrawShaderBuild(scale, static_cast<float>(width), static_cast<float>(height));
     if (GetPlayerSettings().show_fps && !launching) {
         DrawFps(scale, static_cast<float>(width));
     }
@@ -2422,6 +2459,12 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             row("V-Sync");
             emulator_changed |= OnOff("##vsync", &e.vsync);
+            row("Precompile shaders");
+            player_changed |= OnOff("##precompile", &p.precompile_shaders);
+            Note(p.precompile_shaders ? "The shaders of earlier sessions are all built before the game starts, so no effect stutters the first time "
+                                        "it shows. After an update or a driver update that takes a while once, and a panel shows how far."
+                                      : "The game starts at once and builds those shaders while you play: an effect can stutter the first time it shows.");
+            if (!l.active) Note("From the game's next start.");
             {   // SteamOS (a Steam Deck): the CPU governor "performance" while the game runs (runtime/cpu_speed.c)
                 if (rf_cpu_speed_available()) {
                     row("Full CPU speed");
