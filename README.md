@@ -2,7 +2,7 @@
 
 [![release](https://img.shields.io/github/v/release/gminustwo/recomp-force?filter=v%2A&sort=semver&display_name=tag&label=release&color=orange)](https://github.com/gminustwo/recomp-force/releases/latest)
 [![downloads](https://img.shields.io/github/downloads/gminustwo/recomp-force/total?label=downloads&color=brightgreen)](https://github.com/gminustwo/recomp-force/releases)
-[![Discord](https://img.shields.io/discord/1580834911882055752?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/WscUUYcQZk)
+[![Discord](https://img.shields.io/discord/1565552459299160188?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/TKyzP4zdD3)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/rengar)
 
 > [!IMPORTANT]
@@ -22,7 +22,7 @@
 Silicon) and Linux, including the Steam Deck. The game's ARM code is recompiled ahead of time into native code; no
 emulator runs it. Downloads are on the [releases page](https://github.com/gminustwo/recomp-force/releases).
 
-Chat and news: the project's Discord server, https://discord.gg/WscUUYcQZk (also **Join the recomp-force Discord** in the
+Chat and news: the project's Discord server, https://discord.gg/TKyzP4zdD3 (also **Join the recomp-force Discord** in the
 launcher; bug reports go on [Issues](https://github.com/gminustwo/recomp-force/issues), feature requests on
 [Discussions](https://github.com/gminustwo/recomp-force/discussions/categories/feature-requests)).
 To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
