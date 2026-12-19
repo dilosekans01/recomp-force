@@ -1205,10 +1205,10 @@ void Overlay::DrawOnlineHelp(float scale, float width, float height) {
     const char* lines[4] = {};
     int nl = 0;
     if (p.online_mode == 0) {
-        lines[nl++] = "Online play is off: turn it on in the menu (F1 or Select), Game > Online play.";
+        lines[nl++] = "Online play is off: turn it on in the menu (F1 or Select), Co-op > Online play.";
     } else {
         lines[nl++] = "Host: choose Create, then give your friends the room code shown at the top.";
-        lines[nl++] = "Join: in the menu (F1 or Select), type the code in Game > Room code, then refresh this list.";
+        lines[nl++] = "Join: in the menu (F1 or Select), type the code in Co-op > Room code, then refresh this list.";
         lines[nl++] = p.online_mode == 2 ? "Through the private relay: no one sees your address."
                                          : "Direct when possible (players may see each other's address), else the "
                                            "private relay.";
@@ -1944,9 +1944,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         const float pad = 14.f * scale, h = 36.f * scale;
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float avail = ImGui::GetContentRegionAvail().x;
-        float widths[8], total = 0.f;
+        float widths[9], total = 0.f;
         for (int j = 0; j < TabCount; ++j) total += widths[j] = Theme::Measure(Theme::title_font, px, names[pages[j]], track);
-        if (const float room = avail - TabCount * pad * 2.f; total > room && total > 0.f) {   // (the launcher's eight: smaller)
+        if (const float room = avail - TabCount * pad * 2.f; total > room && total > 0.f) {   // (the launcher's nine: smaller)
             const float k = std::max(.6f, room / total);
             px *= k;
             track *= k;

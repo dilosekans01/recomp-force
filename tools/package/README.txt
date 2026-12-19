@@ -37,9 +37,9 @@ recomp-force-direct.app beside recomp-force.app.
 Playing online
 --------------
 Blast Ball's Local Play also works over the internet: its Online button opens it. (The
-campaign's Online opens its co-op the same way, but a joining player does not see the host's
-game yet: a known problem.) The host chooses Create and gives the room code shown at the top of
-the screen to friends; they type it in the menu (F1 or Select), Game tab, Room code, then
+campaign's Online opens its co-op the same way: the host chooses a mission first, and the room
+shows up for the others once the host is in the lobby.) The host chooses Create and gives the room code shown at the top of
+the screen to friends; they type it in the menu (F1 or Select), Co-op tab, Room code, then
 refresh the game list. Play goes through a private relay, so no one sees anyone's address.
 Players on the same network find each other as on a 3DS.
 

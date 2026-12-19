@@ -46,7 +46,10 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
   on a 3DS. For co-op, the host chooses a mission first: the room shows up for the others once the host is in the
   lobby
 - **Texture packs:** the **Textures** tab downloads and installs AI-upscaled packs (2x and 4x) for you; packs of your
-  own go in `user/mods/textures`
+  own go in `user/mods/textures`. To make one, **Dump game textures** (off by default) saves the game's textures as it
+  draws them, in `user/dump/textures`
+- **Precompile shaders** (Display tab, on by default): the shaders saved from earlier sessions are built before the game
+  starts drawing, so they cause no stutter in play
 - **Cheats** (Cheats tab): infinite health, infinite AUX ammo, mission time held at 0
 - **amiibo rewards:** the paint jobs that amiibo unlock, switched on in the menu (your saves are not changed)
 - **Save states** on a controller chord (Back + RB to save, Back + LB to load), quick save and load on the keyboard
@@ -117,10 +120,10 @@ The game's Local Play is the 3DS's local wireless; Recomp Force carries it over 
 through room codes.
 
 - **Host:** choose **Online** (Blast Ball's second menu, or the campaign's), then **Create**. The room code shows at
-  the top of the screen and in the menu (F1, Game tab): give it to your friends.
-- **Join:** in the menu (F1 or Select), Game tab, type the code in **Room code**, close the menu and refresh the game
+  the top of the screen and in the menu (F1, Co-op tab): give it to your friends.
+- **Join:** in the menu (F1 or Select), Co-op tab, type the code in **Room code**, close the menu and refresh the game
   list (the game's button for it). The host's game shows up there.
-- **Online play** (Game tab) chooses how: **private relay** (the default: everyone's play goes through the relay, and
+- **Online play** (Co-op tab) chooses how: **private relay** (the default: everyone's play goes through the relay, and
   no one sees anyone's address), **direct first** (players connect straight to each other when they can, else through
   the relay; they may see each other's address), or **off** (this network only). **List the games I host for
   everyone** puts your room on a public list as well.
@@ -174,7 +177,7 @@ folder they are in (a Checkpoint or JKSM backup, or the emulator's folder); your
 so you can drag the log in. Or open the Issues page yourself and pick **Bug report**: the form asks for what helps. Please check the open issues first, and report one problem per issue.
 What to have at hand:
 
-- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.2". A newer version may already
+- **The version**: at the bottom of the launcher's Game tab, e.g. "recomp-force 0.0.3". A newer version may already
   fix it: the Game tab offers updates.
 - **What happened and where**: the mission (or menu, Blast Ball, the launcher) and the moment, whether it happens
   every time, and how to get there. Online, say who hosted.

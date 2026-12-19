@@ -553,11 +553,9 @@ extern "C" int rf_textures_add_pack(const char* dir) {
 
 extern "C" int g_samus_returns;   // main.c
 extern "C" uint8_t* g_mem;   // runtime.c: guest address a at g_mem + a
-// Federation Force (2026-12-03, the user: "for now dump all textures mandatory"): dumped whatever the setting says
-extern "C" int rf_textures_dump_forced(void) { return !g_samus_returns; }
 extern "C" void rf_textures_start(void) {
     const char* settings = rf_settings_file();
-    if (rf_textures_dump_forced() || (settings && *settings && RfIni::File(settings).Bool("native", "dump_textures", false))) rf_textures_set_dump(1);
+    if (settings && *settings && RfIni::File(settings).Bool("native", "dump_textures", false)) rf_textures_set_dump(1);
 #ifndef RF_HAVE_PNG
     if (!files.empty()) std::fprintf(stderr, "rf: texture packs need libpng, which this build lacks\n");
     return;
@@ -578,7 +576,6 @@ extern "C" void rf_textures_set_dump(int on) {
     if (on) std::fprintf(stderr, "rf: dumping textures needs libpng, which this build lacks\n");
     return;
 #endif
-    if (!on && rf_textures_dump_forced()) { std::fprintf(stderr, "rf: texture dumping stays on (always, for now)\n"); return; }
     if (!on) {
         if (dumping.exchange(false)) {
             g_rf_dump_gen = 0;
