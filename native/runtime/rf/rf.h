@@ -340,7 +340,6 @@ uint64_t rf_texture_find(const uint8_t *level0, uint32_t w, uint32_t h, int fmt,
    is 0 while not dumping and changes each time dumping starts. Each is written once, on a worker. */
 extern volatile unsigned g_rf_dump_gen;
 void rf_textures_set_dump(int on);
-int rf_textures_dump_forced(void);   /* textures.cpp: dumped whatever the setting says (Federation Force, for now) */
 void rf_texture_dump(const uint8_t *level0, uint32_t w, uint32_t h, int fmt, uint64_t content);
 /* pica.c: memory the GPU wrote (render targets drawn into; gsp.c: GX copies of such memory), which the dump leaves out:
    the game's own pictures, new every frame. Recently = in the last 10 s. */

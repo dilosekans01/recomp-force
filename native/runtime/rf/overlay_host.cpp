@@ -189,7 +189,7 @@ MSR::ModsSnapshot ScanMods() {
     s.preload = true;   // recomp-force reads every pack's file list at start and loads the images as they are used
     s.texture_options = false;
     // #64: as the game draws them, on its workers (textures.cpp); from the menu at once, and at the next start
-    s.dump = rf_textures_dump_forced() || RfIni::File(rf_settings_file()).Bool("native", "dump_textures", false);
+    s.dump = RfIni::File(rf_settings_file()).Bool("native", "dump_textures", false);
 #ifndef RF_HAVE_PNG
     s.dump_option = false;
 #endif
