@@ -4,14 +4,14 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL2, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(rf_native C CXX)
-set(RF_NATIVE_VERSION "0.0.2c")   # the launcher shows it; the native code's module.json records it
+set(RF_NATIVE_VERSION "0.0.2d")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(RF_UPDATE_REPO "gminustwo/recomp-force" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
 # Discord Rich Presence (runtime/rf/discord.cpp): the project's application on Discord's developer portal (empty: none),
 # and its server's invite (the launcher's Join the Discord button)
 set(RF_DISCORD_APP_ID "1582648605104275576" CACHE STRING "Discord application ID for Rich Presence (empty: no Rich Presence)")
-set(RF_DISCORD_INVITE "https://discord.gg/WscUUYcQZk" CACHE STRING "The project's Discord invite (empty: no button)")
+set(RF_DISCORD_INVITE "https://discord.gg/TKyzP4zdD3" CACHE STRING "The project's Discord invite (empty: no button)")
 # Bug reports from the launcher (launcher.cpp, the bug reports section): the client ID of the project's GitHub App the
 # player signs in to (GitHub's device sign-in; it opens issues on RF_UPDATE_REPO and makes the log's gist). Empty: the
 # REPORT tab opens the repository's bug report form instead.
