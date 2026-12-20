@@ -6,6 +6,8 @@
 #include <string.h>
 #ifdef _WIN32
 #include <windows.h>
+#elif defined(__SWITCH__)
+#include "nx.h"
 #else
 #include <sys/mman.h>
 #endif
@@ -31,6 +33,10 @@ int rt_mem_init(void) {
     if (!g_mem) return -1;
     AddVectoredExceptionHandler(1, commit_on_touch);
     return 0;
+#elif defined(__SWITCH__)
+    size_t size;   /* reserved; the parts the game is given committed as it is given them (nx.c) */
+    g_mem = rf_nx_guest_memory(&size);
+    return g_mem ? 0 : -1;
 #else
     void *p = mmap(NULL, (size_t)1 << 32, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (p == MAP_FAILED) return -1;
@@ -47,6 +53,8 @@ void rt_mem_commit(uint32_t addr, size_t len) {
     uint64_t lo = addr & ~0xffffull, hi = ((uint64_t)addr + len + 0xffff) & ~0xffffull;
     if (hi > (1ull << 32)) hi = 1ull << 32;
     VirtualAlloc(g_mem + lo, (SIZE_T)(hi - lo), MEM_COMMIT, PAGE_READWRITE);
+#elif defined(__SWITCH__)
+    rf_nx_guest_commit(addr, len);
 #else
     (void)addr; (void)len;
 #endif

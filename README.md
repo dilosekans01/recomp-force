@@ -156,6 +156,22 @@ Keyboard and mouse (change them in the menu's Controls tab):
 On a controller the game plays as on a New 3DS, the right stick aiming. In menus on Xbox and PlayStation controllers,
 A / Cross accepts and B / Circle goes back; the **Nintendo menu layout** option keeps the game's own.
 
+### On Switch (homebrew)
+
+**Very experimental:** it has only been run in an emulator so far, never on a real Switch, and it ran below full speed
+there. It needs a Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu from.
+
+1. Unzip `recomp-force-<version>-switch.zip` to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
+2. On a PC, with your game file chosen: Game tab, **Build for Android** (a few minutes). The Switch runs the same code.
+3. Copy your game file to `switch/recomp-force/user` on the SD card, and the PC's `user/rf/recomp-android` folder to
+   `switch/recomp-force/user/rf`.
+4. Hold **R** while starting any game, until the homebrew menu opens, and choose Recomp Force there. Started from the
+   album, the homebrew menu has too little memory for it.
+
+The first start takes a while (it compiles its shaders). It starts at 30 FPS and 2x resolution; the Display tab changes
+both. Restart and Quit go back to the HOME menu. It has no online rooms, in-app updates or bug report form: for a new
+version, copy the new `.nro` over the old one. Local play with others on the same network is there, but untested.
+
 ## Your files
 
 Everything goes in the user folder (**Open the user folder** on the Game tab):
@@ -164,6 +180,7 @@ Everything goes in the user folder (**Open the user folder** on the Game tab):
 - Linux and Steam Deck: `~/.local/share/recomp-force/user`, or a `user/` folder beside the AppImage if you make one
 - macOS: `~/Library/Application Support/recomp-force/user`, or a `user/` folder beside `recomp-force.app` if you
   make one
+- Switch: `switch/recomp-force/user` on the SD card
 
 It holds your saves (`native-save`), settings, the logs, the native code and its build tools, and texture packs
 (`mods/textures`). To bring saves from a 3DS or an emulator, use **Import saves...** on the Game tab and choose the
@@ -192,6 +209,7 @@ What to have at hand:
     `user` folder there
   - macOS: `~/Library/Application Support/recomp-force/user/logs`, or `user/logs` beside `recomp-force.app` if you
     made a `user` folder there
+  - Switch: `switch/recomp-force/user/logs` on the SD card
 
   It lists your settings, your PC, the frame rate every 30 seconds, the screens and missions, online play, and what
   the game was doing in a freeze or a crash. Your home folder is written as `%USERPROFILE%` or `~`, so you can attach
@@ -208,7 +226,7 @@ instead, where others can upvote them; if someone asked already, upvote theirs.
 
 The game's ARM code is recompiled ahead of time into a native library, built on the player's computer from their own
 dump (`tools/rf/recomp/`, into `user/rf/recomp/`). Everything around it - the 3DS kernel, the system services, the
-PICA200 GPU on Vulkan, the DSP, local wireless - is a small runtime of its own (`native/runtime/`). Federation Force's
+PICA200 GPU on Vulkan (or OpenGL), the DSP, local wireless - is a small runtime of its own (`native/runtime/`). Federation Force's
 own features (the single screen, the HUD, the menus, online play, mouse aim) are in `native/runtime/rf/` and
 `src/rf/`. More in [native/README.md](native/README.md) and [tools/rf/recomp/README.md](tools/rf/recomp/README.md).
 
@@ -221,6 +239,15 @@ version is `RF_NATIVE_VERSION` in `native/CMakeLists.txt`.
 
 ```sh
 cmake -S native -B build -G Ninja && cmake --build build
+```
+
+The Switch version needs devkitPro's devkitA64, libnx, switch-mesa, switch-sdl2, switch-libpng and switch-zstd, and the
+Vulkan SDK (its headers and `glslc`):
+
+```sh
+cmake -S native -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake/Switch.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-switch
+python tools/package/switch.py build-switch   # -> dist/recomp-force-<version>-switch.zip
 ```
 
 `tools/package/` makes each release package in `dist/`: `windows.py` (the Windows zip, built with MSYS2 UCRT64),

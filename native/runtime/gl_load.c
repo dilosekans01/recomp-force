@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #define X(ret, name, args) rf_pfn_##name rf_##name;
 RF_GL_FUNCS(X)
@@ -21,6 +22,21 @@ int rf_gl_load(const char **missing) {
     version = major * 10 + minor;
     return 1;
 }
+
+#ifdef __SWITCH__
+/* glClientWaitSync (rf_gl_lock.h): the lock held only for each look, so the other threads draw on meanwhile */
+GLenum rf_gl_client_wait(GLsync sync, GLbitfield flags, GLuint64 timeout) {
+    const Uint64 t0 = SDL_GetPerformanceCounter(), per_s = SDL_GetPerformanceFrequency();
+    for (;;) {
+        GLenum r;
+        { RF_GL_HOLD(); r = (rf_glClientWaitSync)(sync, flags, 0); }
+        if (r != GL_TIMEOUT_EXPIRED || !timeout) return r;
+        flags = 0;   /* (flushed at the first look) */
+        if ((double)(SDL_GetPerformanceCounter() - t0) / (double)per_s >= (double)timeout / 1e9) return r;
+        const struct timespec nap = { 0, 100000 }; nanosleep(&nap, NULL);
+    }
+}
+#endif
 
 int rf_gl_version(void) { return version; }
 

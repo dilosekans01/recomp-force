@@ -1696,7 +1696,7 @@ void Overlay::DrawGameMods(const std::function<void()>& default_focus) {
                                   default_focus);
     ImGui::EndChild();
 
-#ifndef __ANDROID__   // recomp-force's Android app: the folder above, reached from a PC over USB
+#if !defined(__ANDROID__) && !defined(__SWITCH__)   // recomp-force's Android app: the folder above, reached from a PC over USB
     if (ImGui::Button("Open the mods folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::GameModsFolder);
     }
@@ -1738,7 +1738,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
         if (!dl_stage && dl_message[0]) dl_height += NoteHeight(dl_message);
     }
     const float footer = dl_height +
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
         ImGui::GetFrameHeightWithSpacing() * 3.f + (*dump_note ? NoteHeight(dump_note) : 0.f) +
 #else
         ImGui::GetFrameHeightWithSpacing() * (*dump_note ? 4.f : 3.f) + (*dump_note ? NoteHeight(dump_note) : 0.f) +
@@ -1787,7 +1787,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
         if (!dl_stage && dl_message[0]) Note(dl_message);
     }
 
-#ifndef __ANDROID__   // recomp-force's Android app: the folder above, reached from a PC over USB
+#if !defined(__ANDROID__) && !defined(__SWITCH__)   // recomp-force's Android app: the folder above, reached from a PC over USB
     if (ImGui::Button("Open the texture packs folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::ModsFolder);
     }
@@ -1812,7 +1812,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
     ImGui::EndDisabled();
     if (*dump_note) {
         Note(dump_note);
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
         if (ImGui::Button("Open the dumped textures folder", {-FLT_MIN, 0.f})) {
             Act(OverlayAction::Kind::DumpFolder);
         }
@@ -2035,6 +2035,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 Note(("The user folder (saves, settings, game mods, texture packs, the game file and the native "
                       "code): " + l.folder + ". From a PC over USB: Android/data/io.github.gminustwo.recompforce/files/user.")
                          .c_str());
+#elif defined(__SWITCH__)
+                Note("The user folder (saves, settings, game mods, texture packs, the game file and the native code) is "
+                     "switch/recomp-force/user on the SD card.");
 #else
                 if (ImGui::Button("Open the user folder", button)) {
                     Act(OverlayAction::Kind::LauncherFolder);
@@ -2776,6 +2779,15 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         }
     } else if (!l.can_build) {
         // recomp-force's Android app: the native code comes from a PC (its launcher's Build for Android)
+#ifdef __SWITCH__
+        if (l.code != Code::Ready) {
+            ImGui::PushTextWrapPos(0.f);
+            Note("Build it on a PC: in Recomp Force for Windows or Linux, choose the same game file and click Build for "
+                 "Android on its Game tab (the Switch runs the same code). Copy the recomp-android folder it makes (in "
+                 "its user/rf folder) to the SD card's switch/recomp-force/user/rf folder, then start Recomp Force again.");
+            ImGui::PopTextWrapPos();
+        }
+#else
         if (l.code != Code::Ready) {
             ImGui::PushTextWrapPos(0.f);
             Note("Build it on a PC: in recomp-force for Windows or Linux, choose the same game file and click Build for "
@@ -2783,6 +2795,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                  "this app's user/rf folder, shown below.");
             ImGui::PopTextWrapPos();
         }
+#endif
     } else {
         ImGui::BeginDisabled(l.game.empty() || !l.game_note.empty());
         if (ImGui::Button(l.code == Code::Missing ? "Build the native code" : "Rebuild the native code", {width, 0.f})) {
@@ -2811,8 +2824,8 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         }
         ImGui::EndDisabled();
         ImGui::PushTextWrapPos(0.f);
-        Note(l.android_note.empty() ? "The native code for recomp-force's Android app, from the same game file: a few "
-                                      "minutes, then copied to the phone or handheld."
+        Note(l.android_note.empty() ? "The native code for the Switch version (homebrew), from the same game file: a few "
+                                      "minutes, then copied to its SD card. The README says where."
                                     : l.android_note.c_str());
         ImGui::PopTextWrapPos();
     }
@@ -2922,7 +2935,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
                 Act(OverlayAction::Kind::LauncherImportCancel);
             }
         } else {
-#ifndef __ANDROID__   // recomp-force's Android app: no dialogs or folders to open (a PC copies the saves over USB)
+#if !defined(__ANDROID__) && !defined(__SWITCH__)   // recomp-force's Android app: no dialogs or folders to open (a PC copies the saves over USB)
             ImGui::BeginDisabled(l.saves == Saves::Searching);
             if (l.can_browse) {
                 if (ImGui::Button("Import saves...###saves_a", {half, 0.f})) {
@@ -2989,7 +3002,14 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
         Note("Bug reports go on recomp-force's GitHub Issues, with the log of the play session where the problem happened. "
              "The button opens the bug report form in your browser. The logs are in the user folder's logs folder "
              "(Android/data/io.github.gminustwo.recompforce/files/user/logs): attach the one from that session.");
+#elif defined(__SWITCH__)
+        Note("Bug reports go on Recomp Force's GitHub Issues (github.com/gminustwo/recomp-force/issues), with the log of the "
+             "play session where the problem happened: switch/recomp-force/user/logs on the SD card, each named by its date and time.");
+#endif
+#ifdef __SWITCH__   // (no browser to open the form in)
+        default_focus();
 #else
+#ifndef __ANDROID__
         Note("Bug reports go on recomp-force's GitHub Issues, with the log of the play session where the problem happened. "
              "The button opens the bug report form in your browser and the logs folder: drag the log of that session "
              "into the form's Session log box.");
@@ -2998,6 +3018,7 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
             Act(OverlayAction::Kind::LauncherReportWebForm);
         }
         default_focus();
+#endif
         Section("THE SESSIONS' LOGS");
         if (l.report_logs.empty()) Note("No logs yet: each start of the game writes one.");
         log_list();
@@ -3107,7 +3128,7 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
                     "the one from the session where the problem happened, not a later start."
                   : "Each start of the game writes its own log. This session's is first: it goes up as it is now. For a "
                     "problem in an earlier session, choose that one.");
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     if (ImGui::Button("Open the logs folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::LauncherReportLogsFolder);
     }

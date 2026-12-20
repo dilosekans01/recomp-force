@@ -13,6 +13,10 @@
 #include "video_gl.h"
 #include <vulkan/vulkan.h>
 #include "rf/overlay_host.h"
+#ifdef __SWITCH__
+#include <EGL/egl.h>
+static EGLDisplay egl_display;   /* (the presenter's, for the other contexts: vgl_renderer_bind) */
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,6 +203,9 @@ static GLuint program(const char *name, const char *header, const char *vs, cons
 
 int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     win = window;
+#ifdef __SWITCH__
+    RF_GL_HOLD();
+#endif
     /* the newest core profile the driver has (some give exactly the version asked for: FSR needs 4.0), down to 3.3 */
     static const int versions[][2] = { { 4, 6 }, { 4, 5 }, { 4, 3 }, { 4, 2 }, { 4, 1 }, { 4, 0 }, { 3, 3 } };
     for (size_t i = 0; i < sizeof versions / sizeof *versions && !ctx; i++) {
@@ -207,17 +214,45 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
         ctx = SDL_GL_CreateContext(win);
     }
     if (!ctx) { snprintf(err, err_size, "OpenGL 3.3: %s", SDL_GetError()); return -1; }
+#ifdef __SWITCH__
+    { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("the window and the first OpenGL context"); }
+#endif
+#ifdef __SWITCH__
+    { extern void rf_nx_gl_share(int on); rf_nx_gl_share(1); }   /* (its EGL takes no share context: nx.c) */
+#endif
     /* the PICA renderer's context (pica_gl.c), sharing this one's textures and buffers: current on the GX worker */
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 1);
     pica_ctx = SDL_GL_CreateContext(win);
     if (!pica_ctx) fprintf(stderr, "video: no second OpenGL context for the 3D (%s): it is drawn on the CPU\n", SDL_GetError());
+#ifdef __SWITCH__
+    { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("the second OpenGL context"); }
+#endif
     compile_ctx = pica_ctx ? SDL_GL_CreateContext(win) : NULL;   /* its vertex shaders' compiles, on a thread of their own */
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     SDL_GL_MakeCurrent(win, ctx);
+#ifdef __SWITCH__
+    { extern void rf_nx_gl_share(int on); rf_nx_gl_share(0); }
+    egl_display = eglGetCurrentDisplay();
+#endif
     const char *missing = NULL;
     if (!rf_gl_load(&missing)) { snprintf(err, err_size, "OpenGL lacks %s", missing); return -1; }
+#ifdef __SWITCH__
+    { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("OpenGL's contexts made"); }
+#endif
     fprintf(stderr, "video: OpenGL %s (%s, %s), GLSL %s\n", (const char *)glGetString(GL_VERSION), (const char *)glGetString(GL_RENDERER),
             (const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_SHADING_LANGUAGE_VERSION));
+#ifdef __SWITCH__
+    if (pica_ctx) {   /* the contexts share their objects, or the game's picture would never be seen */
+        GLuint t = 0; GLboolean (APIENTRY *is_texture)(GLuint) = (GLboolean (APIENTRY *)(GLuint))SDL_GL_GetProcAddress("glIsTexture");
+        glGenTextures(1, &t); glBindTexture(GL_TEXTURE_2D, t); glBindTexture(GL_TEXTURE_2D, 0); glFlush();
+        eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, (EGLContext)pica_ctx);
+        const int shared = is_texture && is_texture(t);
+        SDL_GL_MakeCurrent(win, NULL); SDL_GL_MakeCurrent(win, ctx);
+        glDeleteTextures(1, &t);
+        fprintf(stderr, "video: OpenGL's contexts %s\n", shared ? "share their objects" : "do not share their objects: the 3D is drawn on the CPU");
+        if (!shared) { SDL_GL_DeleteContext(pica_ctx); if (compile_ctx) SDL_GL_DeleteContext(compile_ctx); pica_ctx = compile_ctx = NULL; SDL_GL_MakeCurrent(win, ctx); }
+    }
+#endif
     if (rf_gl_version() < 33) { snprintf(err, err_size, "OpenGL %d.%d (3.3 is needed)", rf_gl_version() / 10, rf_gl_version() % 10); return -1; }
     if (getenv("PWR_GL_DEBUG")) {   /* the driver's errors and warnings in the log (a debug context: video.c) */
         typedef void (APIENTRY *Callback)(GLenum, GLenum, GLuint, GLenum, GLsizei, const GLchar *, const void *);
@@ -244,15 +279,38 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     GLenum e = glGetError();
     if (e) { snprintf(err, err_size, "OpenGL error %#x setting up", e); return -1; }
     rf_overlay_gl_init(); overlay_up = 1;
+#ifdef __SWITCH__
+    { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("OpenGL's presenter made"); }
+#endif
     return 0;
 }
 
+#ifdef __SWITCH__
+/* EGL lets a window's surface be current in one context at a time, and the presenter's holds it: the renderer's and the
+   compiles' contexts are current without a surface (EGL_KHR_surfaceless_context, which Mesa has; they draw only into
+   their own framebuffers). SDL 2's EGL contexts are EGLContexts. */
+static int bind_surfaceless(SDL_GLContext c) {
+    if (!c || !egl_display) return -1;
+    RF_GL_HOLD();
+    if (!eglMakeCurrent(egl_display, EGL_NO_SURFACE, EGL_NO_SURFACE, (EGLContext)c)) {
+        fprintf(stderr, "video: an OpenGL context without a surface could not be made current (EGL error %#x)\n", eglGetError());
+        return -1;
+    }
+    return 0;
+}
+int vgl_renderer_bind(void) { if (bind_surfaceless(pica_ctx)) return -1; pica_bound = 1; return 0; }
+int vgl_compiler_bind(void) { if (bind_surfaceless(compile_ctx)) return -1; compile_bound = 1; return 0; }
+#else
 /* pica_gl.c, on the GX worker: the renderer's context current there. 0 ok. */
 int vgl_renderer_bind(void) { if (!pica_ctx || SDL_GL_MakeCurrent(win, pica_ctx)) return -1; pica_bound = 1; return 0; }
 /* pica_gl.c's compile thread: the compiles' context current there. 0 ok. */
 int vgl_compiler_bind(void) { if (!compile_ctx || SDL_GL_MakeCurrent(win, compile_ctx)) return -1; compile_bound = 1; return 0; }
+#endif
 
 void vgl_swap_interval(int interval) {
+#ifdef __SWITCH__
+    RF_GL_HOLD();
+#endif
     if (ctx && SDL_GL_SetSwapInterval(interval) && interval) fprintf(stderr, "video: OpenGL swap interval %d: %s\n", interval, SDL_GetError());
 }
 
@@ -322,15 +380,76 @@ void vgl_frame(const VglFrame *f) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, f->w, f->h);
     rf_overlay_gl_draw((uint32_t)f->w, (uint32_t)f->h);
-    SDL_GL_SwapWindow(win);
+    {   /* PWR_GL_SHOT=<s>,<s>,...: the window's picture at those seconds from the first frame, as user/gl-shot-<s>.ppm (tests) */
+        static const char *at; static int state = -1; static Uint64 t0;
+        if (state < 0) { at = getenv("PWR_GL_SHOT"); state = at && *at; t0 = SDL_GetPerformanceCounter(); }
+        if (state && at && (double)(SDL_GetPerformanceCounter() - t0) / (double)SDL_GetPerformanceFrequency() >= atof(at)) {
+            uint8_t *px = malloc((size_t)f->w * (size_t)f->h * 4);
+            char name[64]; snprintf(name, sizeof name, "user/gl-shot-%d.ppm", atoi(at));
+            if (px) {
+                glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadBuffer(GL_BACK);
+                if (target.id && !rf_overlay_launcher_mode() && getenv("PWR_GL_SHOT_TARGET")) {   /* before the menu and counters: a window nobody sees reads back black (tests on a PC) */
+                    glBindFramebuffer(GL_FRAMEBUFFER, fbo_read);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.id, 0);
+                    glReadBuffer(GL_COLOR_ATTACHMENT0);
+                }
+                glReadPixels(0, 0, f->w, f->h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                FILE *o = fopen(name, "wb");
+                if (o) {
+                    fprintf(o, "P6\n%d %d\n255\n", f->w, f->h);
+                    for (int y = f->h - 1; y >= 0; y--) {
+                        uint8_t *row = px + (size_t)y * (size_t)f->w * 4;
+                        for (int x = 0; x < f->w; x++) { row[3 * x] = row[4 * x]; row[3 * x + 1] = row[4 * x + 1]; row[3 * x + 2] = row[4 * x + 2]; }
+                        fwrite(row, 3, (size_t)f->w, o);
+                    }
+                    fclose(o);
+                    fprintf(stderr, "video: PWR_GL_SHOT: %s\n", name);
+                }
+                const Tex *const of[] = { st, sb, &target };
+                for (int i = 0; i < 3; i++) if (of[i]->id && of[i]->w * of[i]->h <= f->w * f->h) {   /* what each step holds: its average color */
+                    glBindFramebuffer(GL_FRAMEBUFFER, fbo_read);
+                    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, of[i]->id, 0);
+                    glReadBuffer(GL_COLOR_ATTACHMENT0);
+                    glReadPixels(0, 0, of[i]->w, of[i]->h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    unsigned long long sum[4] = { 0 }; const size_t n = (size_t)of[i]->w * (size_t)of[i]->h;
+                    for (size_t k = 0; k < 4 * n; k++) sum[k & 3] += px[k];
+                    fprintf(stderr, "video: PWR_GL_SHOT: %s %dx%d average %llu %llu %llu %llu (scan-out %08x, %s)\n", i == 0 ? "the top screen" : i == 1 ? "the touch screen" : "the window's",
+                            of[i]->w, of[i]->h, sum[0] / n, sum[1] / n, sum[2] / n, sum[3] / n, i == 1 ? f->scan_bottom : f->scan_top,
+                            of[i] == &tex_top || of[i] == &tex_bot ? "from the CPU's copy" : "the renderer's");
+                    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                }
+                { GLenum e; while ((e = glGetError())) fprintf(stderr, "video: PWR_GL_SHOT: OpenGL error %#x\n", e); }
+                free(px);
+            }
+            at = strchr(at, ','); if (at) at++;
+        }
+    }
+    {
+#ifdef __SWITCH__
+        RF_GL_HOLD();
+#endif
+        SDL_GL_SwapWindow(win);
+    }
 }
 
 void vgl_shutdown(void) {
     if (!ctx) return;
+#ifdef __SWITCH__
+    RF_GL_HOLD();
+#endif
     if (overlay_up) rf_overlay_shutdown();
     overlay_up = 0;
     if (pica_ctx && !pica_bound) SDL_GL_DeleteContext(pica_ctx);   /* (once bound, it stays: the GX worker may still use it) */
     if (compile_ctx && !compile_bound) SDL_GL_DeleteContext(compile_ctx);
     pica_ctx = compile_ctx = NULL;
     SDL_GL_DeleteContext(ctx); ctx = NULL;
+#ifdef __SWITCH__
+    /* the launcher's window closed, and the game opens its own in this same program (main.c): nothing of the last
+       contexts' is kept */
+    vao = ubo = fbo_draw = fbo_read = prog_present = prog_rf = prog_easu = prog_rcas = 0;
+    Tex *const all[] = { &tex_top, &tex_bot, &tex_toast, &target, &fsr_tmp[0], &fsr_tmp[1], &hi_scr[0], &hi_scr[1] };
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) *all[i] = (Tex){ 0 };
+    memset(hud_atlas, 0, sizeof hud_atlas); memset(hud_atlas_ver, 0, sizeof hud_atlas_ver);
+    ubo_align = 256; ubo_off = 0; pica_bound = compile_bound = 0; egl_display = NULL; win = NULL;
+#endif
 }

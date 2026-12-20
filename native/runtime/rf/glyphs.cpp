@@ -51,7 +51,11 @@ u32 DeviceOf(int sdl_type) {
     case SDL_CONTROLLER_TYPE_PS3: case SDL_CONTROLLER_TYPE_PS4: case SDL_CONTROLLER_TYPE_PS5: return G::PlayStation;
     case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return G::Nintendo;
+#ifdef __SWITCH__
+    default: return G::Nintendo;   // (the Switch's own controllers: SDL knows no type for them there)
+#else
     default: return G::Xbox;   // Xbox, Steam's virtual pads (SDL names the pad behind them when it can), others
+#endif
     }
 }
 

@@ -68,6 +68,10 @@
 #include "android.h"
 #include "user_move.h"
 #endif
+#ifdef __SWITCH__
+#include "android.h"
+#include "nx.h"
+#endif
 #include "dump.h"
 #include "ini.h"
 #include "mods.h"
@@ -97,6 +101,10 @@ SDL_Window* video_window(void);
 int video_option(const char* name, const char* value);
 void rf_overlay_start(int fullscreen, int resolution, int vsync, int volume, int aniso, int fsr, int power_saving);
 void rf_overlay_launcher(int on);
+#ifdef __SWITCH__
+void rf_overlay_launcher_done(void);
+void video_keep_open(void);
+#endif
 void rf_overlay_reload(void);
 void rf_mods_init(const char* user, const char* settings, const char* exe);
 void video_keep_crashed_log(const char* log);
@@ -395,6 +403,9 @@ bool Spawn(const std::vector<std::string>& argv, const fs::path& cwd, bool captu
     child.process = pi.hProcess;
     child.out = read;
     return true;
+#elif defined(__SWITCH__)
+    (void)argv; (void)cwd; (void)capture; (void)log; (void)tool; (void)child;
+    return false;   // no other programs on the Switch (Play starts the .nro again: rf_android_relaunch)
 #else
     int fds[2] = {-1, -1};
     if (capture && pipe(fds)) return false;
@@ -454,6 +465,9 @@ int Poll(Child& c, bool wait) {
     DWORD code = 1;
     GetExitCodeProcess(c.process, &code);
     return static_cast<int>(code);
+#elif defined(__SWITCH__)
+    (void)c; (void)wait;
+    return -2;
 #else
     if (c.pid < 0) return -2;
     siginfo_t info{};
@@ -468,6 +482,8 @@ void Close(Child& c) {
     if (c.process) CloseHandle(c.process);
     if (c.out) CloseHandle(c.out);
     c.process = c.out = nullptr;
+#elif defined(__SWITCH__)
+    (void)c;
 #else
     if (c.pid > 0) waitpid(c.pid, nullptr, 0);
     if (c.out >= 0) close(c.out);
@@ -479,6 +495,8 @@ void Close(Child& c) {
 void Kill(Child& c) {
 #ifdef _WIN32
     if (c.process) TerminateProcess(c.process, 1);
+#elif defined(__SWITCH__)
+    (void)c;
 #else
     if (c.pid > 0) kill(c.pid, SIGTERM);
 #endif
@@ -624,7 +642,7 @@ void WriteDirect();   // the direct start section
 
 // The native code: recomp/ here, recomp-android/ in the Android app (the PC's Build for Android makes that folder,
 // which the player copies over with its module.json)
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)   // (the Switch runs the Android app's native code: the same AArch64 code)
 constexpr const char* CodeFolder = "recomp-android";
 #else
 constexpr const char* CodeFolder = "recomp";
@@ -750,7 +768,7 @@ void CheckCode() {
         code = runtime == RF_AOT_RUNTIME_SHA256 ? Code::Ready : Code::Outdated;
         if (!built.empty()) note = "Built " + built + (code == Code::Ready ? "." : " for another version of recomp-force.");
     }
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     if (code == Code::Ready) WriteDirect();   // the game can start: the program that starts it without the launcher
 #endif
     std::scoped_lock lock{S.lock};
@@ -1251,7 +1269,7 @@ std::string Build(const std::string& game, bool android) {
 }
 
 void StartBuild(bool android) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     return;   // built on a PC (Build for Android there)
 #endif
     std::string game;
@@ -1282,9 +1300,8 @@ void StartBuild(bool android) {
                 S.code = S.code_before;
                 S.code_note.clear();
                 S.android_note = error.empty()
-                    ? "Built in " + took + ": copy the folder user/rf/recomp-android into the Android app's user/rf " +
-                          "folder (over USB: Android/data/io.github.gminustwo.recompforce/files/user/rf), with your game " +
-                          "file in its user folder."
+                    ? "Built in " + took + ": for the Switch, copy the folder user/rf/recomp-android to the SD card's " +
+                          "switch/recomp-force/user/rf folder, with your game file in switch/recomp-force/user."
                     : "The Android build failed: " + error;
             } else {
                 S.code = error.empty() ? Code::Ready : Code::Failed;
@@ -1307,7 +1324,7 @@ void CancelBuild() {
 bool CanBrowse() {
 #if defined(_WIN32) || defined(__APPLE__)
     return true;
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__SWITCH__)
     return false;   // the game file is found in the user folder (FindGame)
 #else
     return std::system("command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1") == 0;
@@ -1356,6 +1373,9 @@ std::string Browse(const std::string& current) {
     const int code = Poll(c, true);
     Close(c);
     return code == 0 ? Trim(out) : std::string{};
+#elif defined(__SWITCH__)
+    (void)current;
+    return {};   // no file dialog on the Switch: the game file is found in the user folder (FindGame)
 #else
     (void)current;
     const char* cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
@@ -1412,6 +1432,9 @@ std::string BrowseFolder(const char* title) {
     const int code = Poll(c, true);
     Close(c);
     return code == 0 ? Trim(out) : std::string{};
+#elif defined(__SWITCH__)
+    (void)title;
+    return {};
 #else
     const std::string t = title;
     const std::string cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
@@ -1432,7 +1455,7 @@ void OpenFolder(const fs::path& dir) {
     fs::create_directories(dir, e);
 #ifdef _WIN32
     ShellExecuteW(nullptr, L"open", dir.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__ANDROID__)
+#elif defined(__ANDROID__) || defined(__SWITCH__)
     (void)dir;   // the overlay shows the folder instead
 #else
     Child c;
@@ -2242,8 +2265,8 @@ void OpenPage(const std::string& url) {
     if (url.rfind("https://", 0) != 0) return;
 #ifdef _WIN32
     ShellExecuteW(nullptr, L"open", Wide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#elif defined(__ANDROID__)
-    rf_android_open_url(url.c_str());   // the system's browser (RfActivity)
+#elif defined(__ANDROID__) || defined(__SWITCH__)
+    rf_android_open_url(url.c_str());   // the system's browser (RfActivity; the Switch has none: nx.c)
 #else
     Child c;
 #ifdef __APPLE__
@@ -2300,6 +2323,8 @@ bool ReportCanceled() {
 bool ReportOption() {
 #ifdef __ANDROID__
     return *RF_REPORT_CLIENT_ID != 0;
+#elif defined(__SWITCH__)
+    return false;   // nothing here to send one with: the log is copied from the SD card
 #else
     static const bool curl = !SystemTool("curl").empty();
     return *RF_REPORT_CLIENT_ID != 0 && curl;
@@ -2930,6 +2955,19 @@ bool StartGame() {
         rf_android_relaunch(static_cast<int>(argv.size()), argv.data());
     }
 #endif
+#ifdef __SWITCH__
+    {   // the game in this same program once the launcher has closed (main.c): the Switch starts no second one
+        std::fprintf(stderr, "launcher: starting the game\n");
+        setenv("RF_STARTED_BY", direct_start ? "direct" : "launcher", 1);
+        std::vector<const char*> argv;
+        for (const std::string& a : args) argv.push_back(a.c_str());
+        rf_nx_play(static_cast<int>(argv.size()), argv.data());
+        video_keep_open();   // its window is the game's next
+        std::scoped_lock lock{S.lock};
+        S.quit = true;
+        return true;
+    }
+#endif
     // The game writes its own log, one file for each session (user/logs, runtime/log.c; until 2026-11-19 this handle's
     // user/recomp-force.log, which each start wrote over), and says in it how it was started
 #ifdef _WIN32
@@ -2972,7 +3010,9 @@ void Publish() {
         s.update_progress = S.update_progress;
         s.update_installable = S.update_installable;
         s.direct = S.direct;
-#ifdef __ANDROID__
+#ifdef __SWITCH__
+        s.can_build = false;   // built on a PC (its Build for Android: the same code runs on the Switch)
+#elif defined(__ANDROID__)
         s.can_build = false;   // built on a PC (its Build for Android)
         s.gpu_driver_option = S.gpu_driver_option;
         s.gpu_drivers = S.gpu_drivers;
@@ -3117,7 +3157,11 @@ extern "C" void rf_launcher_action(int kind, const char* text) {
         }
         if (ready) {
             rf_settings_save();
+#ifdef __SWITCH__
+            StartGame();   // (its window is the game's next)
+#else
             if (StartGame()) video_show(0);
+#endif
         }
         break;
     }
@@ -3211,7 +3255,7 @@ extern "C" void rf_launcher_action(int kind, const char* text) {
     }
     case Kind::LauncherReportWebForm: {   // the form in the browser, and the logs folder to drag the log from
         OpenPage(std::string("https://github.com/") + ReportRepo + "/issues/new?template=bug_report.yml");
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
         std::error_code e;
         fs::create_directories(LogsFolder(), e);
         OpenFolder(LogsFolder());
@@ -3258,6 +3302,12 @@ void Setup() {
     fs::current_path(S.root, e);   // the game runs here too: its paths are user/...
     S.user = S.root / "user";
     S.settings = S.user / "rf" / "settings.ini";
+#ifdef __SWITCH__
+    {   // the first start: what the Switch can keep up with, in place of a PC's 4x and 60 FPS (the menu changes it)
+        std::error_code none;
+        if (!fs::exists(S.settings, none)) WriteText(S.settings, "[General]\nframe_rate=30\n[native]\nresolution=2\nfilter=linear\n");
+    }
+#else   // (the Switch's session log has the launcher's lines too: the game runs in this same program, main.c)
     {   // the launcher's own log (a program without a console has no stderr)
         const fs::path log = S.user / "launcher.log";
 #ifdef __ANDROID__
@@ -3271,6 +3321,7 @@ void Setup() {
 #endif
         setvbuf(stderr, nullptr, _IONBF, 0);
     }
+#endif
     std::fprintf(stderr, "launcher: recomp-force %s, user folder %s\n", RF_NATIVE_VERSION, Utf8(S.user).c_str());
 #ifdef _WIN32
     _putenv("PYTHONUNBUFFERED=1"); _putenv("PYTHONUTF8=1"); _putenv("PYTHONDONTWRITEBYTECODE=1");
@@ -3281,7 +3332,7 @@ void Setup() {
 #endif
 }
 
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
 // A game file copied into the user folder (or its game/ folder): the first that can be the game, else the first found
 std::string FindGame() {
     std::string first;
@@ -3302,7 +3353,7 @@ std::string FindGame() {
 
 void ReadGame() {
     std::string game = Trim(ReadText(S.user / "rf" / "game-path.txt"));
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     std::error_code e;
     if (game.empty() || !fs::is_regular_file(FromUtf8(game), e)) {   // copied in over USB: found there
         game = FindGame();
@@ -3314,6 +3365,8 @@ void ReadGame() {
     S.game_note = CheckGame(S.game);
 #ifdef __ANDROID__
     if (S.game.empty()) S.game_note = "Copy your game file (a decrypted .3ds, .cci, .cxi or .zcci) into the user folder below.";
+#elif defined(__SWITCH__)
+    if (S.game.empty()) S.game_note = "Copy your game file, a decrypted .3ds, .cci, .cxi or .zcci, to the SD card's switch/recomp-force/user folder, then start Recomp Force again.";
 #endif
 }
 
@@ -3357,7 +3410,9 @@ int Launcher() {
                  : S.gpu_driver.empty() ? "the system's" : S.gpu_driver.c_str());
 #endif
     Publish();
-#ifndef __ANDROID__
+#ifdef __SWITCH__
+    // no updates of its own yet: a new recomp-force.nro is copied over this one
+#elif !defined(__ANDROID__)
     S.update_checker = std::thread([] { CleanUpdate(); CheckForUpdate(); });   // a newer release (the updates section)
 #else
     auto code_checked = std::chrono::steady_clock::now();   // (the native code's last look, below)
@@ -3438,6 +3493,8 @@ int Launcher() {
 #ifdef _WIN32
         Child c;
         if (Spawn({Utf8(S.restart_into)}, S.restart_into.parent_path(), false, {}, false, c)) Close(c);
+#elif defined(__SWITCH__)
+        std::fprintf(stderr, "launcher: no updates of its own on the Switch\n");
 #else
         unsetenv("LD_LIBRARY_PATH");   // this AppImage's libraries; the new one sets its own
         const std::string path = Utf8(S.restart_into);
@@ -3473,6 +3530,10 @@ extern "C" int rf_launcher_direct(void) {
         std::fprintf(stderr, "launcher: the game cannot start yet (the game file or the native code): the launcher\n");
         return Launcher();
     }
+#ifdef __SWITCH__
+    StartGame();   // the game follows in this same program (main.c)
+    return 0;
+#endif
     for (;;) {
         if (!StartGame()) return 1;
         const int code = Poll(S.game_process, true);

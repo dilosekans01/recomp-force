@@ -291,9 +291,14 @@ static uint32_t morton_offset(uint32_t x, uint32_t y, uint32_t width, uint32_t b
 static void memory_fill(uint32_t start, uint32_t value, uint32_t end, uint32_t control) {
     if (!start || end <= start) return;
     int width = (control >> 8) & 3;   /* 0: 16-bit, 1: 24-bit, 2/3: 32-bit */
-    if (width == 0) { for (uint32_t a = start; a + 2 <= end; a += 2) wr16(a, value); }
-    else if (width == 1) { for (uint32_t a = start; a + 3 <= end; a += 3) { wr8(a, value); wr8(a + 1, value >> 8); wr8(a + 2, value >> 16); } }
-    else { uint8_t *p = g_mem + start; for (uint32_t n = (end - start) / 4; n--; p += 4) memcpy(p, &value, 4); }
+    if (width != 1) {   /* 64 bytes at a time, then the rest */
+        uint8_t pat[64]; const uint32_t unit = width ? 4 : 2, w32 = width ? value : (value & 0xffff) | value << 16;
+        for (int i = 0; i < 16; i++) memcpy(pat + 4 * i, &w32, 4);
+        uint8_t *p = g_mem + start; uint32_t n = (end - start) / unit * unit;
+        for (; n >= 64; n -= 64, p += 64) memcpy(p, pat, 64);
+        memcpy(p, pat, n);
+    }
+    else { for (uint32_t a = start; a + 3 <= end; a += 3) { wr8(a, value); wr8(a + 1, value >> 8); wr8(a + 2, value >> 16); } }
 }
 
 static void display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags) {
@@ -653,7 +658,10 @@ static void *gx_worker(void *arg) {
 /* under G, gx_busy clear: TriggerCmdReqQueue with only small commands queued, which the game waits for (PWR_GX_SYNC_MAX),
    runs them itself, in order, instead of waking the worker and waiting to be woken in turn: most of the game's ~30 GX
    commands a frame are small and run one at a time (each waits for the one before), and with the PC lightly loaded
-   (60 FPS) the two wake-ups took 0.15-0.35 ms each, more than the commands. PWR_GX_NO_INLINE=1: the worker. */
+   (60 FPS) the two wake-ups took 0.15-0.35 ms each, more than the commands. Not with 4 processor threads or fewer: there the commands take
+   most of a frame, which the game can use meanwhile (a Cortex-A57 at 1.6 GHz: 3DNewLand 26 -> 30 FPS, A Link Between
+   Screens 33 -> 42). PWR_GX_NO_INLINE=1: the worker. */
+int k_cpu_threads(void);
 static void gx_inline(void) {
     gx_busy = 1;
     uint32_t w[8];
@@ -733,7 +741,7 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
                 }
             }
             /* (not with OpenGL: its renderer's context is the GX worker's alone, pica_gl.c) */
-            static int inl = -1; if (inl < 0) inl = getenv("PWR_GX_NO_INLINE") == NULL && !video_gl();
+            static int inl = -1; if (inl < 0) inl = getenv("PWR_GX_NO_INLINE") == NULL && !video_gl() && k_cpu_threads() > 4;
             int here = inl && sync_max && nq && big <= sync_max && !gx_busy;
             if (!here) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
             else gxl_trig = 0;

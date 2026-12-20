@@ -20,6 +20,7 @@ uint32_t pica_regs[PICA_REG_COUNT];
 void pica_sw_write(uint32_t id, uint32_t v);
 void pica_sw_draw(int indexed);
 void pica_sw_imm_flush(void);
+void pica_sw_uniforms(const void *words, uint32_t n);
 static uint32_t n_lists, n_draws;
 static pthread_mutex_t P = PTHREAD_MUTEX_INITIALIZER;
 
@@ -146,91 +147,102 @@ static void rec_draw_info(void) {
     }
 }
 
-static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
+/* PWR_PICA_REGLOG=<hex reg>[,<hex reg>...]: log every write to those registers with the list number */
+static long reglog[8]; static int reglog_n = -1;   /* -1: not looked yet */
+extern uint32_t pica_imm_n;   /* pica_sw.c: immediate-mode vertices waiting for their draw */
+#define RARE(x) __builtin_expect(!!(x), 0)
+static __attribute__((noinline)) void write_reg_tests(uint32_t id, uint32_t value, uint32_t mask) {
+    if (reglog_n < 0) { const char *e = getenv("PWR_PICA_REGLOG"); reglog_n = 0; while (e && *e && reglog_n < 8) { char *x; reglog[reglog_n++] = strtol(e, &x, 16); e = *x ? x + 1 : x; } }
     if (dump_f) fprintf(dump_f, "%03x %08x %x\n", id, value, mask);
+    for (int i = 0; i < reglog_n; i++)
+        if (reglog[i] == (long)id) fprintf(stderr, "pica: list %u reg %03x = %08x mask %x (fb %08x)\n", n_lists, id, value, mask, regs[0x11D]);
+}
+static __attribute__((noinline)) void write_reg_proctex(uint32_t id, uint32_t value) {
+    static int seen; if (!seen) { seen = 1; fprintf(stderr, "pica: first procedural texture register write %03x = %08x, list %u\n", id, value, n_lists); }
+}
+static const uint32_t byte_mask[16] = {   /* a header's byte enables as bits */
+    0x00000000, 0x000000ff, 0x0000ff00, 0x0000ffff, 0x00ff0000, 0x00ff00ff, 0x00ffff00, 0x00ffffff,
+    0xff000000, 0xff0000ff, 0xff00ff00, 0xff00ffff, 0xffff0000, 0xffff00ff, 0xffffff00, 0xffffffff };
+/* a draw (0x22E, 0x22F): out of line, so the writes around it save no registers for it */
+static __attribute__((noinline)) void write_reg_draw(uint32_t id) {
+    {   /* first real use of fog / gas / stencil (none seen in the title, menus, trial flight or the first mission): say where */
+        static int seen[3]; int fm = regs[0x0E0] & 7, k = fm == 5 ? 0 : fm == 7 ? 1 : (regs[0x105] & 1) && (regs[0x116] & 3) == 3 ? 2 : -1;
+        if (k >= 0 && !seen[k]) { seen[k] = 1; static const char *nm[3] = { "fog", "gas (not implemented)", "stencil" };
+            fprintf(stderr, "pica: first draw with %s, list %u, color buffer %08x, 0x0E0=%08x 0x105=%08x 0x106=%08x\n", nm[k], n_lists, regs[0x11D] << 3, regs[0x0E0], regs[0x105], regs[0x106]); }
+        static int seen_pt;   /* texture unit 3 = procedural texture (not implemented; the game never looks up its uniforms) */
+        if ((regs[0x080] & 0x400) && !seen_pt) { seen_pt = 1;
+            fprintf(stderr, "pica: first draw with a procedural texture (not implemented), list %u, color buffer %08x, 0x080=%08x 0x0A8=%08x\n", n_lists, regs[0x11D] << 3, regs[0x080], regs[0x0A8]); }
+    }
+    /* renderer checks without a scene that uses these: PWR_TEST_FOG=1 forces fog on 3D draws (red, full at the far plane), PWR_TEST_STENCIL=1
+       lets only the first fragment drawn at each pixel through (stencil == 0, increment on pass) on D24S8 targets */
+    static int tfog = -1, tst; if (tfog < 0) { tfog = getenv("PWR_TEST_FOG") != NULL; tst = getenv("PWR_TEST_STENCIL") != NULL;
+        /* z-buffer depth sits at 0.99+ for most of a scene: no fog up to entry 127, which ramps to full fog over depth 0.992-1 */
+        if (tfog) for (int i = 0; i < 128; i++) { extern uint32_t fog_lut[128]; fog_lut[i] = 2047u << 13 | (i == 127 ? (uint32_t)-2047 & 0x1fff : 0); } }
+    uint32_t s0e0 = regs[0x0E0], s0e1 = regs[0x0E1], s105 = regs[0x105], s106 = regs[0x106];
+    if (tfog && (regs[0x107] & 1)) { regs[0x0E0] = (regs[0x0E0] & ~7u) | 5; regs[0x0E1] = 0x0000ff; }   /* depth-tested (3D) draws only */
+    if (tst) { regs[0x105] = 1 | 2 << 4 | 0xffu << 8 | 0u << 16 | 0xffu << 24; regs[0x106] = 3u << 8; }
+    if (!rec_replaying && ((regs[0x11E] >> 12) & 0x3ff) + 1 == 400 && (regs[0x11E] & 0x7ff) == 240) {   /* the top screen's buffers */
+        top_fb[0] = regs[0x116]; top_fb[1] = regs[0x117]; top_fb[2] = regs[0x11C]; top_fb[3] = regs[0x11D]; top_fb[4] = regs[0x11E];
+    }
+    int keep_info = rec_on && !rec_replaying;
+    const uint32_t fh = ((regs[0x11E] >> 12) & 0x3ff) + 1, fw = regs[0x11E] & 0x7ff;
+    if (keep_info && fw == 240 && fh == 400) {
+        /* a draw into the top screen before the touch screen's: the game did not draw the touch screen after the last
+           top-screen frame (the title redraws it only now and then). Not a touch screen frame: the last one stays. */
+        rec_on = 0; rec_n = 0; rec_draws = 0; keep_info = 0;
+    }
+    const int touch_target = fw == 240 && fh == 320;   /* (else another target of the touch screen's frame: not drawn again) */
+    if (order_on())
+        fprintf(stderr, "order: draw into %08x %ux%u shader %03x tex %08x %ux%u vp %.0fx%.0f depth %u (map %.4f %.4f, func %x) n %u scissor %x %08x %08x vpofs %08x%s%s\n", pa_to_va((regs[0x11D] & 0x0fffffffu) << 3), fw, fh,
+                regs[0x2BA] & 0xffff, (regs[0x080] & 1) ? pa_to_va((regs[0x085] & 0x0fffffffu) << 3) : 0, (regs[0x082] >> 16) & 0x7ff, regs[0x082] & 0x7ff,
+                2 * f24(regs[0x041]), 2 * f24(regs[0x043]), regs[0x107] & 1, f24(regs[0x04D]), f24(regs[0x04E]), (regs[0x107] >> 4) & 7, regs[0x228], regs[0x065] & 3, regs[0x066], regs[0x067], regs[0x068],
+                skip_right_eye && !rec_replaying && !touch_target ? " (right eye: left out)" : "", rec_replaying ? " (replay)" : "");        if (skip_right_eye && !rec_replaying) {
+        if (touch_target) skip_right_eye = 0;
+        else {
+            if (!g_right_eye_draws_skipped++)
+                fprintf(stderr, "pica: the right eye's draws are left out (the game draws both eyes every frame; no stereoscopic 3D shown)\n");
+            goto drawn;
+        }
+    }
+    {   /* PWR_SKIP_SHADER=<hex> (a test): that program's draws into the top screen left out */
+        static int sk = -2; if (sk == -2) { const char *e = getenv("PWR_SKIP_SHADER"); sk = e ? (int)strtoul(e, NULL, 16) : -1; }
+        if (sk >= 0 && (int)(regs[0x2BA] & 0xffff) == sk && fw == 240 && fh == 400) goto drawn;
+        /* PWR_SKIP_SUBVP=1 (a test): the top screen's depth-tested draws into part of it (a smaller viewport) left out */
+        static int sv = -1; if (sv < 0) sv = getenv("PWR_SKIP_SUBVP") != NULL;
+        if (sv && fw == 240 && fh == 400 && (regs[0x107] & 1) && (f24(regs[0x041]) != 120.f || f24(regs[0x043]) != 200.f)) goto drawn;
+    }
+    if (!g_samus_returns && !rec_replaying) map_hook(fw, fh);   /* (the map: its picture kept, or drawn before this draw) */
+    {   /* its color buffer: written by the GPU (the texture dump leaves it out); once per target and list */
+        static uint32_t last_cb, last_end; static double last_at;
+        const uint32_t cb = pa_to_va((regs[0x11D] & 0x0fffffffu) << 3), cf = (regs[0x117] >> 16) & 7;
+        const uint32_t end = cb + fw * fh * (cf == 0 ? 4u : cf == 1 ? 3u : 2u);
+        if (cb != last_cb || end != last_end || list_time != last_at) { gpu_wrote_at(cb, end, list_time); last_cb = cb; last_end = end; last_at = list_time; }
+    }
+    pica_force_cpu_shade = keep_info && touch_target;
+    {   /* PWR_FF_DEPTH_LOG (a test): those programs' draws shaded on the CPU, for their depth (pica_sw.c) */
+        static int on = -1; if (on < 0) on = getenv("PWR_FF_DEPTH_LOG") != NULL;
+        if (on && (regs[0x107] & 1) && fw == 240 && fh == 400) pica_force_cpu_shade = 1;
+    }
+    n_draws++; pica_sw_draw(id == 0x22F);
+    pica_force_cpu_shade = 0;
+    if (keep_info) { if (!touch_target) pica_last_box_ok = -1; rec_draw_info(); }
+drawn:;
+    if (tfog || tst) { regs[0x0E0] = s0e0; regs[0x0E1] = s0e1; regs[0x105] = s105; regs[0x106] = s106; }
+}
+/* Thousands of these run a frame, so what is seldom on costs one look */
+static void write_reg(uint32_t id, uint32_t value, uint32_t mask) {
+    if (RARE(dump_f || reglog_n)) write_reg_tests(id, value, mask);
     /* the touch screen's writes (jumps between command buffers are followed by pica_run_buf, so their targets' writes come
        in order; the jump registers themselves are left out) */
     if (rec_on && !rec_replaying && (id < 0x238 || id > 0x23D)) rec_push(id, value, mask);
-    {   /* PWR_PICA_REGLOG=<hex reg>[,<hex reg>...]: log every write to those registers with the list number */
-        static long rl[8]; static int nrl = -1;
-        if (nrl < 0) { const char *e = getenv("PWR_PICA_REGLOG"); nrl = 0; while (e && *e && nrl < 8) { char *x; rl[nrl++] = strtol(e, &x, 16); e = *x ? x + 1 : x; } }
-        for (int i = 0; i < nrl; i++)
-            if (rl[i] == (long)id) fprintf(stderr, "pica: list %u reg %03x = %08x mask %x (fb %08x)\n", n_lists, id, value, mask, regs[0x11D]);
-    }
     if (id >= PICA_REG_COUNT) return;
-    if (id >= 0x0A8 && id <= 0x0B7 && value) {   /* procedural texture registers: say so the first time */
-        static int seen; if (!seen) { seen = 1; fprintf(stderr, "pica: first procedural texture register write %03x = %08x, list %u\n", id, value, n_lists); }
-    }
+    if (RARE(id - 0x0A8u < 0x10 && value)) write_reg_proctex(id, value);   /* procedural texture registers: say so the first time */
     /* immediate-mode vertices are drawn with the state they were sent under */
-    if (id < 0x232 || id > 0x235) pica_sw_imm_flush();
-    uint32_t m = (mask & 1 ? 0xffu : 0) | (mask & 2 ? 0xff00u : 0) | (mask & 4 ? 0xff0000u : 0) | (mask & 8 ? 0xff000000u : 0);
+    if (RARE(pica_imm_n) && (id < 0x232 || id > 0x235)) pica_sw_imm_flush();
+    const uint32_t m = byte_mask[mask & 15];
     regs[id] = (regs[id] & ~m) | (value & m);
     if (id >= 0x232 || (id >= 0x1C5 && id <= 0x1CF) || id == 0x0E6 || (id >= 0x0E8 && id <= 0x0EF)) pica_sw_write(id, regs[id]);
-    if ((id == 0x22E || id == 0x22F) && (value & 1)) {
-        {   /* first real use of fog / gas / stencil (none seen in the title, menus, trial flight or the first mission): say where */
-            static int seen[3]; int fm = regs[0x0E0] & 7, k = fm == 5 ? 0 : fm == 7 ? 1 : (regs[0x105] & 1) && (regs[0x116] & 3) == 3 ? 2 : -1;
-            if (k >= 0 && !seen[k]) { seen[k] = 1; static const char *nm[3] = { "fog", "gas (not implemented)", "stencil" };
-                fprintf(stderr, "pica: first draw with %s, list %u, color buffer %08x, 0x0E0=%08x 0x105=%08x 0x106=%08x\n", nm[k], n_lists, regs[0x11D] << 3, regs[0x0E0], regs[0x105], regs[0x106]); }
-            static int seen_pt;   /* texture unit 3 = procedural texture (not implemented; the game never looks up its uniforms) */
-            if ((regs[0x080] & 0x400) && !seen_pt) { seen_pt = 1;
-                fprintf(stderr, "pica: first draw with a procedural texture (not implemented), list %u, color buffer %08x, 0x080=%08x 0x0A8=%08x\n", n_lists, regs[0x11D] << 3, regs[0x080], regs[0x0A8]); }
-        }
-        /* renderer checks without a scene that uses these: PWR_TEST_FOG=1 forces fog on 3D draws (red, full at the far plane), PWR_TEST_STENCIL=1
-           lets only the first fragment drawn at each pixel through (stencil == 0, increment on pass) on D24S8 targets */
-        static int tfog = -1, tst; if (tfog < 0) { tfog = getenv("PWR_TEST_FOG") != NULL; tst = getenv("PWR_TEST_STENCIL") != NULL;
-            /* z-buffer depth sits at 0.99+ for most of a scene: no fog up to entry 127, which ramps to full fog over depth 0.992-1 */
-            if (tfog) for (int i = 0; i < 128; i++) { extern uint32_t fog_lut[128]; fog_lut[i] = 2047u << 13 | (i == 127 ? (uint32_t)-2047 & 0x1fff : 0); } }
-        uint32_t s0e0 = regs[0x0E0], s0e1 = regs[0x0E1], s105 = regs[0x105], s106 = regs[0x106];
-        if (tfog && (regs[0x107] & 1)) { regs[0x0E0] = (regs[0x0E0] & ~7u) | 5; regs[0x0E1] = 0x0000ff; }   /* depth-tested (3D) draws only */
-        if (tst) { regs[0x105] = 1 | 2 << 4 | 0xffu << 8 | 0u << 16 | 0xffu << 24; regs[0x106] = 3u << 8; }
-        if (!rec_replaying && ((regs[0x11E] >> 12) & 0x3ff) + 1 == 400 && (regs[0x11E] & 0x7ff) == 240) {   /* the top screen's buffers */
-            top_fb[0] = regs[0x116]; top_fb[1] = regs[0x117]; top_fb[2] = regs[0x11C]; top_fb[3] = regs[0x11D]; top_fb[4] = regs[0x11E];
-        }
-        int keep_info = rec_on && !rec_replaying;
-        const uint32_t fh = ((regs[0x11E] >> 12) & 0x3ff) + 1, fw = regs[0x11E] & 0x7ff;
-        if (keep_info && fw == 240 && fh == 400) {
-            /* a draw into the top screen before the touch screen's: the game did not draw the touch screen after the last
-               top-screen frame (the title redraws it only now and then). Not a touch screen frame: the last one stays. */
-            rec_on = 0; rec_n = 0; rec_draws = 0; keep_info = 0;
-        }
-        const int touch_target = fw == 240 && fh == 320;   /* (else another target of the touch screen's frame: not drawn again) */
-        if (order_on())
-            fprintf(stderr, "order: draw into %08x %ux%u shader %03x tex %08x %ux%u vp %.0fx%.0f depth %u (map %.4f %.4f, func %x) n %u scissor %x %08x %08x vpofs %08x%s%s\n", pa_to_va((regs[0x11D] & 0x0fffffffu) << 3), fw, fh,
-                    regs[0x2BA] & 0xffff, (regs[0x080] & 1) ? pa_to_va((regs[0x085] & 0x0fffffffu) << 3) : 0, (regs[0x082] >> 16) & 0x7ff, regs[0x082] & 0x7ff,
-                    2 * f24(regs[0x041]), 2 * f24(regs[0x043]), regs[0x107] & 1, f24(regs[0x04D]), f24(regs[0x04E]), (regs[0x107] >> 4) & 7, regs[0x228], regs[0x065] & 3, regs[0x066], regs[0x067], regs[0x068],
-                    skip_right_eye && !rec_replaying && !touch_target ? " (right eye: left out)" : "", rec_replaying ? " (replay)" : "");        if (skip_right_eye && !rec_replaying) {
-            if (touch_target) skip_right_eye = 0;
-            else {
-                if (!g_right_eye_draws_skipped++)
-                    fprintf(stderr, "pica: the right eye's draws are left out (the game draws both eyes every frame; no stereoscopic 3D shown)\n");
-                goto drawn;
-            }
-        }
-        {   /* PWR_SKIP_SHADER=<hex> (a test): that program's draws into the top screen left out */
-            static int sk = -2; if (sk == -2) { const char *e = getenv("PWR_SKIP_SHADER"); sk = e ? (int)strtoul(e, NULL, 16) : -1; }
-            if (sk >= 0 && (int)(regs[0x2BA] & 0xffff) == sk && fw == 240 && fh == 400) goto drawn;
-            /* PWR_SKIP_SUBVP=1 (a test): the top screen's depth-tested draws into part of it (a smaller viewport) left out */
-            static int sv = -1; if (sv < 0) sv = getenv("PWR_SKIP_SUBVP") != NULL;
-            if (sv && fw == 240 && fh == 400 && (regs[0x107] & 1) && (f24(regs[0x041]) != 120.f || f24(regs[0x043]) != 200.f)) goto drawn;
-        }
-        if (!g_samus_returns && !rec_replaying) map_hook(fw, fh);   /* (the map: its picture kept, or drawn before this draw) */
-        {   /* its color buffer: written by the GPU (the texture dump leaves it out); once per target and list */
-            static uint32_t last_cb, last_end; static double last_at;
-            const uint32_t cb = pa_to_va((regs[0x11D] & 0x0fffffffu) << 3), cf = (regs[0x117] >> 16) & 7;
-            const uint32_t end = cb + fw * fh * (cf == 0 ? 4u : cf == 1 ? 3u : 2u);
-            if (cb != last_cb || end != last_end || list_time != last_at) { gpu_wrote_at(cb, end, list_time); last_cb = cb; last_end = end; last_at = list_time; }
-        }
-        pica_force_cpu_shade = keep_info && touch_target;
-        {   /* PWR_FF_DEPTH_LOG (a test): those programs' draws shaded on the CPU, for their depth (pica_sw.c) */
-            static int on = -1; if (on < 0) on = getenv("PWR_FF_DEPTH_LOG") != NULL;
-            if (on && (regs[0x107] & 1) && fw == 240 && fh == 400) pica_force_cpu_shade = 1;
-        }
-        n_draws++; pica_sw_draw(id == 0x22F);
-        pica_force_cpu_shade = 0;
-        if (keep_info) { if (!touch_target) pica_last_box_ok = -1; rec_draw_info(); }
-    drawn:;
-        if (tfog || tst) { regs[0x0E0] = s0e0; regs[0x0E1] = s0e1; regs[0x105] = s105; regs[0x106] = s106; }
-    }
+    if (id == 0x22E || id == 0x22F) { if (value & 1) write_reg_draw(id); return; }
     if (id == 0x23C || id == 0x23D) jump_req = (int)(id - 0x23C);   /* a jump to command buffer 0 or 1 (pica_run_buf) */
 }
 
@@ -269,6 +281,15 @@ void pica_run_buf(const uint8_t *buf, uint32_t va, uint32_t size) {
     while (p + 8 <= end) {
         uint32_t param = LW(p), hdr = LW(p + 4);
         uint32_t id = hdr & 0xffff, mask = (hdr >> 16) & 15, extra = (hdr >> 20) & 0xff, consec = hdr >> 31;
+        if (extra && !consec && id - 0x2C1u < 8 && mask == 15 && !dump_f && !reglog_n && !pica_imm_n) {
+            /* a run of float uniform words to one port: what write_reg does with each, without asking again every time */
+            const uint8_t *more = buf + (p + 8 - va);
+            if (rec_on && !rec_replaying) { rec_push(id, param, mask); for (uint32_t i = 0; i < extra && rec_on; i++) rec_push(id, LW(p + 8 + 4 * i), mask); }   /* (write_reg) */
+            pica_sw_uniforms(&param, 1); pica_sw_uniforms(more, extra);
+            memcpy(&regs[id], more + 4 * (extra - 1), 4);
+            p += 8 + 4 * extra + (extra & 1 ? 4 : 0);
+            continue;
+        }
         write_reg(id, param, mask);
         p += 8;
         for (uint32_t i = 0; i < extra && jump_req < 0; i++, p += 4) write_reg(consec ? id + 1 + i : id, LW(p), mask);

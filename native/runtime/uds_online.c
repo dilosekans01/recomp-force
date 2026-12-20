@@ -26,6 +26,7 @@
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/socket.h>
 #endif
 #include <pthread.h>
 #include <stdint.h>
