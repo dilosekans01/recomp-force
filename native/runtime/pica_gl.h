@@ -18,6 +18,11 @@ int  pica_gl_programs(void);
 int  pica_gl_gpu_vs(void);
 int  pica_gl_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line);
 int  pica_gl_transfer_gpu(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags);
+void pica_gl_issue_owed(void);   /* the GX worker, about to wait: read-backs put off, when asked */
+int  pica_gl_owed(void);
+void pica_gl_ask_owed(void);
+int  pica_gl_owed_asked(void);
+void pica_gl_ask_vblank(void);
 int  pica_gl_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line);
 void pica_gl_scanout_invalidate(uint32_t start, uint32_t end);
 void pica_gl_sync_range(uint32_t start, uint32_t end);

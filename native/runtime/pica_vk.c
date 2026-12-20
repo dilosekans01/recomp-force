@@ -704,6 +704,11 @@ void pica_vk_sync_range(uint32_t start, uint32_t end) {
 }
 void pica_vk_sync_all(void) { GL_FWD_VOID(pica_gl_sync_all()); if (state != 1) return; aliases_writeback(0, 0xFFFFFFFFu, 1); if (pending_any()) wb_complete_range(0, 0xFFFFFFFFu, NULL); }
 /* the VBlank tick: the downloads whose batches have finished land; nothing waits for the GPU */
+void pica_vk_issue_owed(void) { GL_FWD_VOID(pica_gl_issue_owed()); }
+int pica_vk_owed(void) { GL_FWD(pica_gl_owed()); return 0; }
+void pica_vk_ask_owed(void) { GL_FWD_VOID(pica_gl_ask_owed()); }
+int pica_vk_owed_asked(void) { GL_FWD(pica_gl_owed_asked()); return 0; }
+void pica_vk_ask_vblank(void) { GL_FWD_VOID(pica_gl_ask_vblank()); }
 void pica_vk_sync_ready(void) {
     GL_FWD_VOID(pica_gl_sync_ready());
     if (state != 1) return;

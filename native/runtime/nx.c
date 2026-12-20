@@ -132,8 +132,36 @@ const char *rf_android_module(const char *path) { return path; }
 
 /* OpenGL's lock (switch/include/rf_gl_lock.h) */
 static RMutex g_gl_lock;
-int rf_gl_lock(void) { rmutexLock(&g_gl_lock); return 1; }
-void rf_gl_unlock(const int *held) { (void)held; rmutexUnlock(&g_gl_lock); }
+/* PWR_NX_LOCKS=1 (a test): how long each place holds it, every 10 s in the log (locks: <ms> <times> <longest ms> <where>) */
+static int g_lock_prof = -1;
+static __thread int g_lock_depth; static __thread uint64_t g_lock_t0; static __thread uintptr_t g_lock_site;
+static struct { uintptr_t site; uint64_t ticks, longest; uint32_t n; } g_lock_sites[256]; static uint64_t g_lock_told;
+static void lock_note(uintptr_t site, uint64_t dt) {   /* (under the lock) */
+    uint32_t h = (uint32_t)(site >> 2) % 256;
+    for (int i = 0; i < 256; i++, h = (h + 1) % 256) if (!g_lock_sites[h].site || g_lock_sites[h].site == site) {
+        g_lock_sites[h].site = site; g_lock_sites[h].ticks += dt; g_lock_sites[h].n++; if (dt > g_lock_sites[h].longest) g_lock_sites[h].longest = dt; break; }
+    const uint64_t now = armGetSystemTick();
+    if (!g_lock_told) g_lock_told = now;
+    if (armTicksToNs(now - g_lock_told) < 10000000000ull) return;
+    g_lock_told = now;
+    fprintf(stderr, "locks: ---- the last 10 s\n");
+    for (int i = 0; i < 256; i++) if (g_lock_sites[i].site && armTicksToNs(g_lock_sites[i].ticks) >= 20000000ull) {
+        char at[96]; rf_nx_where(g_lock_sites[i].site, at, sizeof at);
+        fprintf(stderr, "locks: %.1f %u %.2f %s\n", armTicksToNs(g_lock_sites[i].ticks) / 1e6, g_lock_sites[i].n, armTicksToNs(g_lock_sites[i].longest) / 1e6, at);
+    }
+    memset(g_lock_sites, 0, sizeof g_lock_sites);
+}
+int rf_gl_lock(void) {
+    rmutexLock(&g_gl_lock);
+    if (g_lock_prof < 0) g_lock_prof = getenv("PWR_NX_LOCKS") != NULL;
+    if (g_lock_prof && !g_lock_depth++) { g_lock_t0 = armGetSystemTick(); g_lock_site = (uintptr_t)__builtin_return_address(0); }
+    return 1;
+}
+void rf_gl_unlock(const int *held) {
+    (void)held;
+    if (g_lock_prof > 0 && !--g_lock_depth) lock_note(g_lock_site, armGetSystemTick() - g_lock_t0);
+    rmutexUnlock(&g_gl_lock);
+}
 
 /* OpenGL contexts that share their textures, buffers, programs and fences. devkitPro's EGL for Mesa 20.1 takes
    eglCreateContext's share_context and then makes every context alone (switch_create_context gives Mesa's state tracker
@@ -712,6 +740,34 @@ void *dlsym(void *handle, const char *name) {
 int dlclose(void *handle) { (void)handle; return 0; }   /* the native code stays for the program's life */
 char *dlerror(void) { return g_dlerror[0] ? g_dlerror : NULL; }
 
+/* ---- code made at run time (pica_vsjit.h: the game's vertex shaders) ----
+   libnx's JIT buffer: under hbloader the process's own handle lets it map the buffer as code and switch it between
+   writable and executable (each program is written while nothing runs from it: the GX thread makes them between
+   draws, before its helpers start); with the kernel's code memory, written through one mapping and run through another. */
+static Jit g_jit; static int g_jit_on; static size_t g_jit_used;
+void *rf_nx_jit_put(const void *code, size_t bytes, int reset) {
+    if (!g_jit_on) {
+        const Result r = getenv("PWR_VS_NO_JIT") ? 1 : jitCreate(&g_jit, 2u << 20);
+        g_jit_on = R_SUCCEEDED(r) ? 1 : -1;
+        if (g_jit_on > 0) fprintf(stderr, "nx: code made at run time: a %u KB buffer (%s)\n", (unsigned)(g_jit.size >> 10), g_jit.type == JitType_CodeMemory ? "code memory" : "process memory permission");
+        else fprintf(stderr, "nx: code made at run time: none to be had (0x%x)\n", (unsigned)r);
+    }
+    if (g_jit_on < 0) return NULL;
+    if (reset) g_jit_used = 0;
+    if (!code) return NULL;
+    const size_t room = (bytes + 63) & ~(size_t)63;
+    if (g_jit_used + room > g_jit.size) return NULL;
+    if (R_FAILED(jitTransitionToWritable(&g_jit))) return NULL;
+    memcpy((uint8_t *)jitGetRwAddr(&g_jit) + g_jit_used, code, bytes);
+    if (R_FAILED(jitTransitionToExecutable(&g_jit))) { g_jit_on = -1; fprintf(stderr, "nx: code made at run time: could not be made executable\n"); return NULL; }
+    /* (PWR_VS_JIT_RW=1, a test in Eden: its processor at times found the second mapping empty on a program's first run
+       and skipped every instruction, 2026-12-20; the first mapping runs there) */
+    static int rw = -1; if (rw < 0) rw = getenv("PWR_VS_JIT_RW") != NULL;
+    void *at = (uint8_t *)(rw ? jitGetRwAddr(&g_jit) : jitGetRxAddr(&g_jit)) + g_jit_used;
+    g_jit_used += room;
+    return at;
+}
+
 /* ---- the crash report ---- */
 
 int rf_nx_where(uintptr_t addr, char *out, size_t n) {
@@ -726,6 +782,60 @@ int rf_nx_where(uintptr_t addr, char *out, size_t n) {
     }
     snprintf(out, n, "0x%lx", (unsigned long)addr);
     return 0;
+}
+
+/* ---- where a thread's time goes (PWR_NX_SAMPLE=gx|main|game, a test) ----
+   The thread paused every millisecond by one of a higher priority, and where it was counted (8-byte pieces) with the calls
+   that led there when it waits in a system call; every 10 s the counts go to the log (sample: <count> <where> [< <caller>]...),
+   for tools that know the functions' names (aarch64-none-elf-nm). */
+#define SAMPLE_SLOTS 16384
+#define SAMPLE_CALLS 5
+static struct { uintptr_t at[1 + SAMPLE_CALLS]; uint32_t n; } g_samples[SAMPLE_SLOTS];
+static Thread *g_sampled; static char g_sample_name[16];
+static void sampler(void *arg) {
+    (void)arg;
+    uint64_t total = 0, told = armGetSystemTick();
+    for (;;) {
+        svcSleepThread(1000000LL);
+        Thread *t = __atomic_load_n(&g_sampled, __ATOMIC_ACQUIRE);
+        if (!t) continue;
+        ThreadContext c; memset(&c, 0, sizeof c);
+        if (R_FAILED(threadPause(t))) continue;
+        uintptr_t at[1 + SAMPLE_CALLS] = { 0 };
+        const Result r = threadDumpContext(&c, t);
+        if (R_SUCCEEDED(r)) {
+            at[0] = (uintptr_t)c.pc.x & ~(uintptr_t)7;
+            static int all_calls = -1; if (all_calls < 0) all_calls = getenv("PWR_NX_SAMPLE_CALLS") != NULL;   /* (the calls for every sample) */
+            if (all_calls || (at[0] >= (uintptr_t)&svcSetHeapSize && at[0] < (uintptr_t)&svcCallSecureMonitor + 64)) {   /* (libnx's system calls lie together) */
+                at[1] = (uintptr_t)c.lr;
+                uintptr_t fp = (uintptr_t)c.fp; const uintptr_t lo = (uintptr_t)t->stack_mirror, hi = lo + t->stack_sz;
+                for (int i = 2; i <= SAMPLE_CALLS && fp >= lo && fp + 16 <= hi && !(fp & 7); i++) { at[i] = ((const uintptr_t *)fp)[1]; const uintptr_t next = ((const uintptr_t *)fp)[0]; if (next <= fp) break; fp = next; }
+            }
+        }
+        threadResume(t);
+        if (R_FAILED(r)) continue;
+        uint64_t k = 0; for (int i = 0; i <= SAMPLE_CALLS; i++) k = (k ^ at[i]) * 0x9E3779B97F4A7C15ull, k ^= k >> 29;
+        uint32_t h = (uint32_t)(k % SAMPLE_SLOTS);
+        for (int i = 0; i < 64; i++, h = (h + 1) % SAMPLE_SLOTS) if (!g_samples[h].n || !memcmp(g_samples[h].at, at, sizeof at)) { memcpy(g_samples[h].at, at, sizeof at); g_samples[h].n++; break; }
+        total++;
+        if (armTicksToNs(armGetSystemTick() - told) < 10000000000ull) continue;
+        told = armGetSystemTick();
+        fprintf(stderr, "sample: ---- %s thread, %llu samples\n", g_sample_name, (unsigned long long)total);
+        for (int i = 0; i < SAMPLE_SLOTS; i++) if (g_samples[i].n * 4000ull >= total) {
+            char line[600]; size_t w = 0;
+            for (int q = 0; q <= SAMPLE_CALLS && g_samples[i].at[q]; q++) { char a[96]; rf_nx_where(g_samples[i].at[q], a, sizeof a); w += (size_t)snprintf(line + w, sizeof line - w, "%s%s", q ? " < " : "", a); }
+            fprintf(stderr, "sample: %u %s\n", g_samples[i].n, line);
+        }
+        memset(g_samples, 0, sizeof g_samples); total = 0;
+    }
+}
+void rf_nx_sample_me(const char *name) {   /* the calling thread, when it is the one asked for */
+    static const char *want; static int looked; static Thread th;
+    if (!looked) { looked = 1; want = getenv("PWR_NX_SAMPLE"); }
+    if (!want || strcmp(want, name) || g_sampled) return;
+    snprintf(g_sample_name, sizeof g_sample_name, "%s", name);
+    __atomic_store_n(&g_sampled, threadGetSelf(), __ATOMIC_RELEASE);
+    if (R_SUCCEEDED(threadCreate(&th, sampler, NULL, NULL, 0x8000, 0x1C, 2))) threadStart(&th);
 }
 
 alignas(16) u8 __nx_exception_stack[0x8000];

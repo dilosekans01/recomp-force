@@ -1027,6 +1027,9 @@ int main(int argc, char **argv) {
     settings_line(fps);
     fprintf(stderr, "native: boot (input=%s, audio=%s)\n", g_input_none ? "none" : "default", g_mute ? "muted" : "on");
 
+#ifdef __SWITCH__
+    rf_nx_sample_me("main");
+#endif
     volatile int *done = k_start_main(0x100000);
     g_booted = 1;
     double next = now_s(), last_stat = next; unsigned frames = 0;
