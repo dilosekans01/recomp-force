@@ -448,7 +448,7 @@ static void load_vertex(uint32_t index, VS *s) {
    uniforms are the same for every vertex; where the vertices of a batch do not agree on a condition, or an instruction
    is one of the few not written here, vs_run takes the batch over from its start. The Switch shades everything here (its
    OpenGL runs no PICA vertex shaders); elsewhere PWR_VS_BATCH=1 turns it on. */
-#define VB 8
+#define VB 16
 typedef struct {
     uint8_t op, mask, rel, cond;         /* op: the PICA's, MAD and MADI as 0x30, compares as 0x2e */
     uint8_t s[3], dst;                   /* registers: 0-15 inputs, 16-31 temporaries, 32- uniforms; dst: 0-15 outputs, 16-31 temporaries */
@@ -629,7 +629,12 @@ static int vb_run(VBatch *b, uint32_t pc, uint32_t end, int depth) {
 }
 
 /* a draw's set-up for the batches: the attributes' fetches and the output map, once */
-static struct { int on, nop, nattr; FetchOp op[48]; V4 def[16]; uint8_t in[16]; int16_t sem[24]; } vbd;   /* sem: output register * 4 + component; -1: 0, -2: 1 */
+#ifdef __SWITCH__
+#include "pica_vsjit.h"
+#else
+typedef void (*VjFn)(void *, const void *, const uint32_t *, const void *, const void *, const void *);
+#endif
+static struct { int on, nop, nattr; FetchOp op[48]; V4 def[16]; uint8_t in[16]; int16_t sem[24]; VjFn jit; } vbd;   /* sem: output register * 4 + component; -1: 0, -2: 1 */
 static int vb_enabled(void) {
     static int on = -1;
     if (on < 0) {
@@ -662,7 +667,54 @@ static void vb_draw(void) {   /* (before the draw's vertices are shaded: the GX 
         o++;
     }
     /* (the programs' instructions are taken apart by whichever worker meets them first: each writes the same) */
+    vbd.jit = NULL;
+#ifdef __SWITCH__
+    {   /* the program as code (pica_vsjit.h), looked up again when the game has uploaded words or moved the entry */
+        static int jit_on = -1; if (jit_on < 0) jit_on = getenv("PWR_VS_NO_JIT") == NULL;
+        static uint32_t ver = UINT32_MAX, entry = UINT32_MAX; static VjFn fn;
+        if (jit_on && (ver != pica_vs_version || entry != (R(0x2BA) & 0xffff))) { ver = pica_vs_version; entry = R(0x2BA) & 0xffff; fn = vj_get(pica_vs_prog, entry); }
+        if (jit_on) vbd.jit = fn;
+    }
+#endif
     vbd.on = 1;
+}
+/* the draw's vertices with the program's code: one at a time, its registers in st (inputs, temporaries, outputs) */
+static void shade_jit(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
+    static __thread struct { V4 in[16], r[16], out[16], ta, tb, tr; int cx, cy, pad[2]; } st __attribute__((aligned(16)));   /* (ta-cy: pica_vsjit.h's calls) */
+    static const V4 ones = { 1, 1, 1, 1 };
+    const VjFn fn = vbd.jit;
+    for (uint32_t i = 0; i < n; i++) {
+        memset(&st, 0, sizeof st);
+        if (vbd.nop < 0) for (int a = 0; a < vbd.nattr; a++) st.in[vbd.in[a]] = imm_v[index[i]][a];
+        else {
+            V4 at[16];
+            memcpy(at, vbd.def, (size_t)vbd.nattr * sizeof(V4));
+            for (int o = 0; o < vbd.nop; o++) {
+                const FetchOp *f = &vbd.op[o];
+                const uint8_t *p = g_mem + f->addr + index[i] * f->stride;
+                float v[4] = { 0, 0, 0, 1 };
+                switch (f->type) {
+                case 0: for (int k = 0; k < f->n; k++) v[k] = (float)(int8_t)p[k]; break;
+                case 1: for (int k = 0; k < f->n; k++) v[k] = (float)p[k]; break;
+                case 2: for (int k = 0; k < f->n; k++) { int16_t s; memcpy(&s, p + 2 * k, 2); v[k] = (float)s; } break;
+                default: memcpy(v, p, (size_t)f->n * 4); break;
+                }
+                memcpy(&at[f->dst], v, sizeof v);
+            }
+            for (int a = 0; a < vbd.nattr; a++) st.in[vbd.in[a]] = at[a];
+        }
+        fn(&st, cf, pica_regs, vs_swz, vs_dmask, &ones);
+        float sem[24];
+        for (int k = 0; k < 24; k++) { const int s = vbd.sem[k]; if (s >= 0) memcpy(&sem[k], (const uint8_t *)&st.out[s >> 2] + 4 * (s & 3), 4); else sem[k] = s == -1 ? 0.f : 1.f; }
+        Vtx v;
+        v.pos = (V4){ sem[0], sem[1], sem[2], sem[3] };
+        v.col = (V4){ fminf(fabsf(sem[8]), 1), fminf(fabsf(sem[9]), 1), fminf(fabsf(sem[10]), 1), fminf(fabsf(sem[11]), 1) };
+        v.uv[0][0] = sem[12]; v.uv[0][1] = sem[13]; v.uv[1][0] = sem[14]; v.uv[1][1] = sem[15];
+        v.uv[2][0] = sem[22]; v.uv[2][1] = sem[23]; v.tw = sem[16];
+        v.quat = (V4){ sem[4], sem[5], sem[6], sem[7] };
+        v.view[0] = sem[18]; v.view[1] = sem[19]; v.view[2] = sem[20];
+        to[slot[i]] = v;
+    }
 }
 static Vtx shade_vertex(uint32_t index);
 static void shade_batch(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
@@ -1439,7 +1491,7 @@ static void job_shade(int id, int n) {
         const uint32_t per = (nvlist / (uint32_t)n + VB - 1) / VB * VB, lo = (uint32_t)id * per, hi = id == n - 1 || lo + per > nvlist ? nvlist : lo + per;
         for (uint32_t i = lo; i < hi; i += VB) {
             const uint32_t k = hi - i < VB ? hi - i : VB;
-            shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
+            if (vbd.jit) shade_jit(vlist_index + i, vlist_slot + i, k, vcache); else shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
             if (check) vb_check(vlist_index + i, vlist_slot + i, k, vcache);
         }
         return;

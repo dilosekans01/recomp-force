@@ -873,7 +873,11 @@ void k_init(void) {
 }
 
 typedef struct { uint32_t entry; volatile int done; int ret; } MainStart;
-static void *main_thread(void *p) { MainStart *m = p; k_game_thread(); m->ret = k_run_main(m->entry); m->done = 1; return NULL; }
+static void *main_thread(void *p) { 
+#ifdef __SWITCH__
+    rf_nx_sample_me("game");
+#endif
+    MainStart *m = p; k_game_thread(); m->ret = k_run_main(m->entry); m->done = 1; return NULL; }
 
 /* run the guest main thread on its own host thread (recompiled code nests deeply on the host stack) */
 volatile int *k_start_main(uint32_t entry) {

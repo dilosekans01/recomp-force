@@ -50,6 +50,8 @@ int rf_nx_network(void);
 int rf_nx_broadcast(uint32_t *address);
 /* This thread's processor time in nanoseconds (svcGetInfo's thread ticks), 0 when unknown */
 uint64_t rf_nx_thread_cpu_ns(void);
+/* PWR_NX_SAMPLE=gx|main|game: where that thread's time goes (nx.c), called by each of them */
+void rf_nx_sample_me(const char *name);
 /* The crash report (the log's last lines: the exception, where, the calls), set up at the start */
 void rf_nx_crash_report(void);
 /* The system for the log's first lines: "Horizon <firmware>, Atmosphere <version>, <model>" */

@@ -38,6 +38,11 @@ int  pica_vk_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32
 int  pica_vk_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line);   /* 1: done on the GPU */
 int  pica_vk_transfer_gpu(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags);     /* 1: done on the GPU */
 void pica_vk_sync_ready(void);
+void pica_vk_issue_owed(void);   /* (OpenGL: read-backs put off, pica_gl.c) */
+int pica_vk_owed(void);
+void pica_vk_ask_owed(void);
+int pica_vk_owed_asked(void);
+void pica_vk_ask_vblank(void);
 int pica_vk_bottom_pixels(uint32_t addr, uint8_t *out);
 void pica_vk_alias_discard(uint32_t start, uint32_t end);   /* gsp.c, after a TextureCopy */
 int pica_vk_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line);   /* gsp.c: one word into a GPU-only copy */

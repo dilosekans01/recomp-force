@@ -18,6 +18,7 @@
 #include <string.h>
 #include <stdlib.h>
 int k_current_index(void);
+static void gx_wake_up(void);   /* (the worker's, below) */
 
 #define HDR(id, normal, translate) (((uint32_t)(id) << 16) | ((normal) << 6) | (translate))
 #define MAX_GSP_THREADS 4
@@ -245,6 +246,8 @@ void gsp_vblank(void) {
            read a target; on a 3DS the GPU has written it long before). PWR_VK_NO_VBLANK_WB=1: not here */
         static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_VBLANK_WB") != NULL;
         if (!off && !gx_busy) pica_vk_sync_ready();   /* never waits for the GPU */
+        pica_vk_ask_vblank();   /* (OpenGL: the worker reads out what it put off, at its next wait: busy or not now) */
+        if (pica_vk_owed_asked() && !gx_busy) gx_wake_up();
     }
     pthread_mutex_unlock(&G);
 }
@@ -460,6 +463,7 @@ static uint8_t *take_snapshot(int t, int slot, uint32_t va, uint32_t size) {
 }
 
 static pthread_cond_t gx_wake = PTHREAD_COND_INITIALIZER, gx_idle = PTHREAD_COND_INITIALIZER;
+static void gx_wake_up(void) { pthread_cond_signal(&gx_wake); }   /* (under G) */
 static uint64_t spin_until, spin_ns = 300000;   /* the worker's look-again window after a command (PWR_GX_SPIN_US, 0 = off) */
 static int gx_pending;
 static pthread_t gx_thread;
@@ -620,6 +624,9 @@ static void gx_done(const uint32_t *w, uint64_t t0, const int irqs[2]) {
 }
 
 static void *gx_worker(void *arg) {
+#ifdef __SWITCH__
+    { extern void rf_nx_sample_me(const char *name); rf_nx_sample_me("gx"); }
+#endif
     (void)arg;
     k_game_thread();
     { const char *e = getenv("PWR_GX_SPIN_US"); if (e) spin_ns = (uint64_t)atoi(e) * 1000u; }
@@ -635,6 +642,10 @@ static void *gx_worker(void *arg) {
                 uint64_t n = gxs_now();
                 if (n < spin_until) { pthread_mutex_unlock(&G); sched_yield(); pthread_mutex_lock(&G); continue; }
                 spin_until = 0;
+            }
+            if (pica_vk_owed_asked()) {   /* (OpenGL's read-backs put off, which the VBlank asked for: without G, then look again) */
+                pthread_mutex_unlock(&G); pica_vk_issue_owed(); pthread_mutex_lock(&G);
+                continue;
             }
             pthread_cond_wait(&gx_wake, &G);
         }
@@ -811,6 +822,12 @@ int gsp_quiesce(int timeout_ms) {
     for (int i = 0; i < timeout_ms; i++) {
         int lag = gx_busy || gx_pending;
         for (int q = 0; shmem && shmem->addr && q < nthreads; q++) lag += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
+        if (!lag && !irq_hold && pica_vk_owed()) {   /* the worker reads out what it put off first */
+            pica_vk_ask_owed(); pthread_cond_signal(&gx_wake);
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+            pthread_cond_timedwait(&gx_idle, &G, &ts);
+            continue;
+        }
         if (!lag && !irq_hold) { pica_vk_sync_all(); return 0; }   /* render targets' bytes all in guest memory */
         if (!gx_busy && lag) { gx_pending = 1; pthread_cond_signal(&gx_wake); }
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 1000000; if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }

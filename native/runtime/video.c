@@ -2568,7 +2568,7 @@ int video_frame(void) {
        made then) */
     {
         int read_back = 0;
-        if (bottom.valid && ((bottom.format & 7) == 1 || (bottom.format & 7) == 2)) {   /* (RGB565: pica_vk.c display_transfer) */
+        if (bottom.valid && ((bottom.format & 7) <= 2)) {   /* (RGB565: pica_vk.c display_transfer; RGBA8: pica_gl.c's) */
 #ifdef RF_OPENGL
             if (use_gl) { extern int pica_gl_bottom_pixels(uint32_t addr, uint8_t *out); read_back = pica_gl_bottom_pixels(bottom.addr, bot_px); }
             else
