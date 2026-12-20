@@ -1300,9 +1300,8 @@ void StartBuild(bool android) {
                 S.code = S.code_before;
                 S.code_note.clear();
                 S.android_note = error.empty()
-                    ? "Built in " + took + ": copy the folder user/rf/recomp-android into the Android app's user/rf " +
-                          "folder (over USB: Android/data/io.github.gminustwo.recompforce/files/user/rf), with your game " +
-                          "file in its user folder."
+                    ? "Built in " + took + ": for the Switch, copy the folder user/rf/recomp-android to the SD card's " +
+                          "switch/recomp-force/user/rf folder, with your game file in switch/recomp-force/user."
                     : "The Android build failed: " + error;
             } else {
                 S.code = error.empty() ? Code::Ready : Code::Failed;

@@ -27,6 +27,7 @@ body:
         - Steam Deck (the AppImage)
         - Linux desktop, x86_64 (the AppImage)
         - macOS, Apple Silicon
+        - Nintendo Switch (the .nro)
         - Built from source
     validations:
       required: true
@@ -60,6 +61,7 @@ body:
         - **Windows**: `user\logs` next to `recomp-force.exe` (or `%LOCALAPPDATA%\recomp-force\user\logs` if that folder can't be written)
         - **Steam Deck / Linux**: `~/.local/share/recomp-force/user/logs`, or `user/logs` beside the AppImage if you made a `user` folder there
         - **macOS**: `~/Library/Application Support/recomp-force/user/logs`, or `user/logs` beside `recomp-force.app` if you made a `user` folder there
+        - **Nintendo Switch**: `switch/recomp-force/user/logs` on the SD card
 
         It lists your settings, your PC, the frame rate every 30 seconds, the screens and missions, online play, and what the game was doing in a freeze or a crash. Your home folder is written as `%USERPROFILE%` or `~`, so you can attach it as it is. Playing online with someone? Their log helps too.
       placeholder: "Drop recomp-force_<date>_<time>.log here"

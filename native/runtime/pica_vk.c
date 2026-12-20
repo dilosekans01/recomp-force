@@ -1379,7 +1379,7 @@ static int texcopy_into_alias(uint32_t in, uint32_t out, uint32_t size, uint32_t
    such a fill done here first. 1 when done. */
 int pica_vk_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line) {
     static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL;
-    GL_FWD(0);
+    GL_FWD(pica_gl_texture_copy_fill(in, out, size, in_line, out_line));
     if (state != 1 || off) return 0;
     return texcopy_fill_alias(in, out, size, in_line, out_line);
 }

@@ -41,6 +41,7 @@ def main():
         "doc/LICENSE-GPL-3.0.txt": ROOT / "native" / "LICENSE",
         "doc/LICENSE-GPL-2.0.txt": ROOT / "license.txt",
         "doc/LICENSE-Dear-ImGui.txt": ROOT / "externals" / "rf-imgui" / "LICENSE.txt",
+        "doc/LICENSE-OFL-Montserrat.txt": ROOT / "externals" / "open_source_archives" / "OFL-Montserrat.txt",   # (the system font in the .nro)
         "doc/LICENSE-AMD-FidelityFX.txt": ROOT / "native" / "runtime" / "shaders" / "fsr" / "LICENSE-AMD-FidelityFX.txt",
     }
     licenses = Path(a.devkitpro) / "portlibs" / "switch" / "licenses"

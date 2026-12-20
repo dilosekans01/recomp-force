@@ -2824,8 +2824,8 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         }
         ImGui::EndDisabled();
         ImGui::PushTextWrapPos(0.f);
-        Note(l.android_note.empty() ? "The native code for recomp-force's Android app, from the same game file: a few "
-                                      "minutes, then copied to the phone or handheld."
+        Note(l.android_note.empty() ? "The native code for the Switch version (homebrew), from the same game file: a few "
+                                      "minutes, then copied to its SD card. The README says where."
                                     : l.android_note.c_str());
         ImGui::PopTextWrapPos();
     }
