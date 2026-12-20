@@ -30,7 +30,9 @@ static uint32_t fixed_idx, fixed_buf[3], fixed_n;
    goes back to configuration mode (0x245 bit 0) or the command list ends (pica_sw_imm_flush) */
 #define IMM_MAX 4096
 static V4 imm_v[IMM_MAX][12];
-static uint32_t imm_n, imm_attr;
+uint32_t pica_imm_n;   /* (pica.c looks before each register write) */
+#define imm_n pica_imm_n
+static uint32_t imm_attr;
 static int imm_active;   /* pica_fetch_attrs reads imm_v while the batch is drawn */
 void pica_sw_draw(int indexed);
 void pica_sw_imm_flush(void) {
@@ -56,14 +58,14 @@ static V4 unpack_f24x4(const uint32_t w[3]) {
     return r;
 }
 
+static int getenv_sample(void) { static int on = -1; if (on < 0) on = getenv("PWR_SW_SAMPLE") != NULL; return on; }
 /* register side effects of the shader/attribute upload ports */
 void pica_sw_write(uint32_t id, uint32_t v) {
     switch (id) {
     case 0x2C0: uni_idx = v & 0xff; uni_n = 0; break;
     case 0x2C1: case 0x2C2: case 0x2C3: case 0x2C4: case 0x2C5: case 0x2C6: case 0x2C7: case 0x2C8:
         uni_buf[uni_n++] = v;
-        static int sample_dbg = -1; if (sample_dbg < 0) sample_dbg = getenv("PWR_SW_SAMPLE") != NULL;
-        if (sample_dbg) { static int nn; uint32_t ex = (v >> 23) & 0xff;
+        if (getenv_sample()) { static int nn; uint32_t ex = (v >> 23) & 0xff;
             if (nn < 6 && (R(0x2C0) >> 31) && ex == 0xff) { nn++; fprintf(stderr, "sw: NaN uniform word %08x idx=%u n=%u mode=%08x reg=%03x\n", v, uni_idx, uni_n, R(0x2C0), id); } }
         if (R(0x2C0) >> 31) {   /* f32 mode: w, z, y, x */
             if (uni_n == 4) { if (uni_idx < 96) cf[uni_idx] = (V4){ f32u(uni_buf[3]), f32u(uni_buf[2]), f32u(uni_buf[1]), f32u(uni_buf[0]) }; uni_idx++; uni_n = 0; }
@@ -118,6 +120,23 @@ void pica_sw_write(uint32_t id, uint32_t v) {
     }
 }
 
+/* n words for the float uniform port (0x2C1-0x2C8), as pica_sw_write takes them one by one */
+void pica_sw_uniforms(const void *words, uint32_t n) {
+    const uint8_t *w = words;
+    if (getenv_sample()) { for (; n; n--, w += 4) { uint32_t v; memcpy(&v, w, 4); pica_sw_write(0x2C1, v); } return; }
+    const int f32 = R(0x2C0) >> 31; const uint32_t per = f32 ? 4 : 3;
+    while (n) {
+        if (!uni_n && n >= per) {   /* a whole register */
+            uint32_t b[4]; memcpy(b, w, per * 4); w += per * 4; n -= per;
+            if (uni_idx < 96) cf[uni_idx] = f32 ? (V4){ f32u(b[3]), f32u(b[2]), f32u(b[1]), f32u(b[0]) } : unpack_f24x4(b);
+            uni_idx++; memcpy(uni_buf, b, per * 4);
+            continue;
+        }
+        uint32_t v; memcpy(&v, w, 4); w += 4; n--;
+        pica_sw_write(0x2C1, v);
+    }
+}
+
 /* ---------------- vertex shader interpreter ---------------- */
 typedef struct { V4 in[16], out[16], r[16]; int a0x, a0y, aL; int cx, cy; } VS;
 
@@ -153,6 +172,75 @@ static int cmp_op(float a, float b, int op) {
     return 0;
 }
 
+#ifdef __aarch64__
+/* The arithmetic instructions four components at a time (the HUD's and the 2D's corners are shaded here: a quarter of the
+   GX thread's time on a Cortex-A57). The same results to the bit as the code in vs_run, which still runs the rest: sums in
+   the same order, no fused multiply-adds, 0 times anything 0. */
+#include <arm_neon.h>
+static uint8x16_t vs_swz[256]; static uint32x4_t vs_dmask[16]; static int vs_tables;
+static void vs_make_tables(void) {
+    for (int i = 0; i < 256; i++) { uint8_t t[16]; for (int c = 0; c < 4; c++) for (int k = 0; k < 4; k++) t[4 * c + k] = (uint8_t)((i >> (6 - 2 * c) & 3) * 4 + k); vs_swz[i] = vld1q_u8(t); }
+    for (int i = 0; i < 16; i++) { uint32_t m[4] = { i & 8 ? ~0u : 0, i & 4 ? ~0u : 0, i & 2 ? ~0u : 0, i & 1 ? ~0u : 0 }; vs_dmask[i] = vld1q_u32(m); }
+    __atomic_store_n(&vs_tables, 1, __ATOMIC_RELEASE);
+}
+static inline float32x4_t vs_src(const VS *s, uint32_t idx, uint32_t sel, uint32_t neg, uint32_t rel) {
+    static const V4 ones = { 1, 1, 1, 1 };
+    const V4 *p;
+    if (idx < 0x10) p = &s->in[idx];
+    else if (idx < 0x20) p = &s->r[idx - 0x10];
+    else {
+        const int ci = (int)idx - 0x20 + (rel == 1 ? s->a0x : rel == 2 ? s->a0y : rel == 3 ? s->aL : 0);
+        p = ci >= 0 && ci < 96 ? &cf[ci] : &ones;
+    }
+    const uint32x4_t v = vreinterpretq_u32_u8(vqtbl1q_u8(vld1q_u8((const uint8_t *)p), vs_swz[sel]));
+    return vreinterpretq_f32_u32(veorq_u32(v, vdupq_n_u32(neg << 31)));
+}
+static inline float32x4_t vs_mul(float32x4_t a, float32x4_t b) {   /* pmul */
+    return vreinterpretq_f32_u32(vbicq_u32(vreinterpretq_u32_f32(vmulq_f32(a, b)), vorrq_u32(vceqzq_f32(a), vceqzq_f32(b))));
+}
+static inline void vs_put(VS *s, uint32_t d, uint32_t mask, float32x4_t v) {
+    V4 *t = d < 0x10 ? &s->out[d] : &s->r[(d - 0x10) & 15];
+    vst1q_f32(&t->x, vbslq_f32(vs_dmask[mask], v, vld1q_f32(&t->x)));
+}
+/* 1: the instruction was run here */
+static inline int vs_neon(VS *s, uint32_t ins, uint32_t op) {
+    if (op >= 0x30) {   /* MAD / MADI */
+        const uint32_t d = swz[ins & 0x1f], rel = (ins >> 22) & 3; const int madi = op < 0x38;
+        const float32x4_t a = vs_src(s, (ins >> 17) & 0x1f, (d >> 5) & 0xff, (d >> 4) & 1, 0);
+        const float32x4_t b = vs_src(s, madi ? (ins >> 12) & 0x1f : (ins >> 10) & 0x7f, (d >> 14) & 0xff, (d >> 13) & 1, madi ? 0 : rel);
+        const float32x4_t c = vs_src(s, madi ? (ins >> 5) & 0x7f : (ins >> 5) & 0x1f, (d >> 23) & 0xff, (d >> 22) & 1, madi ? rel : 0);
+        vs_put(s, (ins >> 24) & 0x1f, d & 0xf, vaddq_f32(vs_mul(a, b), c));
+        return 1;
+    }
+    if (op >= 0x20 || !(0x0d08ff0fu >> op & 1)) return 0;   /* (the others: vs_run) */
+    const uint32_t d = swz[ins & 0x7f], rel = (ins >> 19) & 3; const int inv = op >= 0x18;
+    const float32x4_t a = vs_src(s, inv ? (ins >> 14) & 0x1f : (ins >> 12) & 0x7f, (d >> 5) & 0xff, (d >> 4) & 1, inv ? 0 : rel);
+    if (op == 0x13) { vs_put(s, (ins >> 21) & 0x1f, d & 0xf, a); return 1; }   /* MOV */
+    const float32x4_t b = vs_src(s, inv ? (ins >> 7) & 0x7f : (ins >> 7) & 0x1f, (d >> 14) & 0xff, (d >> 13) & 1, inv ? rel : 0);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    float32x4_t r;
+    switch (op) {
+    case 0x00: r = vaddq_f32(a, b); break;
+    case 0x01: case 0x02: case 0x03: case 0x18: {   /* DP3, DP4, DPH, DPHI */
+        const float32x4_t m = vs_mul(a, b);
+        float t = vgetq_lane_f32(m, 0) + vgetq_lane_f32(m, 1); t = t + vgetq_lane_f32(m, 2);
+        if (op == 0x02) t = t + vgetq_lane_f32(m, 3); else if (op != 0x01) t = t + vgetq_lane_f32(b, 3);
+        r = vdupq_n_f32(t); break; }
+    case 0x08: r = vs_mul(a, b); break;
+    case 0x09: case 0x1a: r = vreinterpretq_f32_u32(vandq_u32(vcgeq_f32(a, b), vreinterpretq_u32_f32(one))); break;
+    case 0x0b: r = vrndmq_f32(a); break;
+    case 0x0c: r = vbslq_f32(vcgtq_f32(a, b), a, b); break;
+    case 0x0d: r = vbslq_f32(vcltq_f32(a, b), a, b); break;
+    case 0x0e: r = vdupq_n_f32(1.0f / vgetq_lane_f32(a, 0)); break;
+    case 0x0f: r = vdupq_n_f32(1.0f / sqrtf(vgetq_lane_f32(a, 0))); break;
+    case 0x0a: case 0x1b: r = vreinterpretq_f32_u32(vandq_u32(vcltq_f32(a, b), vreinterpretq_u32_f32(one))); break;
+    default: return 0;
+    }
+    vs_put(s, (ins >> 21) & 0x1f, d & 0xf, r);
+    return 1;
+}
+#endif
+
 /* run [pc, end) ; returns 1 when END reached */
 static int vs_run(VS *s, uint32_t pc, uint32_t end, int depth) {
     if (depth > 8) return 1;
@@ -160,6 +248,9 @@ static int vs_run(VS *s, uint32_t pc, uint32_t end, int depth) {
         uint32_t ins = prog[pc], op = ins >> 26;
         if (op < 0x20 || (op >= 0x2e)) {
             /* arithmetic */
+#ifdef __aarch64__
+            if (vs_neon(s, ins, op)) { pc++; continue; }
+#endif
             if (op >= 0x30) {   /* MAD / MADI */
                 uint32_t d = swz[ins & 0x1f], dest = (ins >> 24) & 0x1f, rel = (ins >> 22) & 3;
                 int madi = op < 0x38;
@@ -351,6 +442,9 @@ static void load_vertex(uint32_t index, VS *s) {
 
 static Vtx shade_vertex(uint32_t index) {
     VS s; memset(&s, 0, sizeof s);
+#ifdef __aarch64__
+    if (!__atomic_load_n(&vs_tables, __ATOMIC_ACQUIRE)) vs_make_tables();
+#endif
     load_vertex(index, &s);
     vs_run(&s, R(0x2BA) & 0xffff, 4096, 0);
     /* output map: register 0x50+i holds the semantics of output register i's x,y,z,w */

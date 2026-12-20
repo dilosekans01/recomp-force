@@ -209,6 +209,8 @@ if (ANDROID)
     target_link_libraries(recomp-force PRIVATE android log)
     # The guest's floating point as the 3DS computes it: no fused multiply-adds (AArch64 compilers fuse by default)
     target_compile_options(recomp-force PRIVATE -ffp-contract=off)
+    # its own functions and variables without a table lookup for each use (the game's library still finds them)
+    target_link_options(recomp-force PRIVATE "LINKER:-Bsymbolic")
 else()
     add_executable(recomp-force ${RF_NATIVE_SOURCES})
     # The open-source 3DS system font and bad word list (externals/open_source_archives) in sysdata/ beside the program,
