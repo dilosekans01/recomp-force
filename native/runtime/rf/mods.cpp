@@ -451,6 +451,8 @@ void OpenFolder(const std::string& path) {
 #ifdef _WIN32
     const std::wstring wide = P(path).make_preferred().wstring();
     ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#elif defined(__SWITCH__)
+    (void)path;   // no file manager to open on the Switch
 #else
     pid_t pid;
 #ifdef __APPLE__

@@ -27,6 +27,11 @@ extern "C" void rf_packs_download(int i);
 extern "C" {
 #include "input.h"   // the triggers as buttons (PAD_TRIGGER_*), their press point
 }
+#ifdef __SWITCH__
+#include "rf_gl_lock.h"   // ImGui's OpenGL calls, under the lock of the rest (one thread at a time)
+#else
+#define RF_GL_HOLD() ((void)0)
+#endif
 
 extern "C" {
 const char* input_control_label(int c);
@@ -406,6 +411,14 @@ int TextureDetail(const RfIni::File& file) {
 extern "C" void rf_overlay_launcher(int on) {
     launcher_mode = on != 0;
 }
+#ifdef __SWITCH__
+/// The launcher done, the game next in the same program (main.c): the menu is the game's, and closed.
+extern "C" void rf_overlay_launcher_done(void) {
+    launcher_mode = false;
+    O().SetLauncher({});
+    O().SetVisible(false);
+}
+#endif
 
 /// The launcher, after the game ended: what its menu changed (settings.ini).
 extern "C" void rf_overlay_reload(void) {
@@ -506,12 +519,14 @@ extern "C" void rf_overlay_draw(VkCommandBuffer command, uint32_t width, uint32_
 
 #ifdef RF_OPENGL
 extern "C" void rf_overlay_gl_init(void) {
+    RF_GL_HOLD();
     O().InitOpenGL();
     launched.renderer_active = emulator.renderer_active = 2;
     O().SetEmulatorSettings(emulator);
 }
 
 extern "C" void rf_overlay_gl_draw(uint32_t width, uint32_t height) {
+    RF_GL_HOLD();
     O().DrawOpenGL(width, height);
 }
 #endif

@@ -33,6 +33,9 @@
  * Coordinates: OpenGL's window and texture rows run from row 0 as Vulkan's do, so targets, uploads and downloads are laid
  * out as pica_vk.c's; only the facing of triangles reads the other way round (glFrontFace(GL_CW) for Vulkan's
  * counter-clockwise), and the depth range is Vulkan's through glClipControl, else pica.vert's CLIP_Z. */
+#ifdef __SWITCH__
+#include <EGL/egl.h>
+#endif
 #include "pica_gl.h"
 #include "gl_load.h"
 #include "rf/rf.h"
@@ -145,7 +148,11 @@ static void bind_vao(GLuint v) { if (bound_vao != v) { glBindVertexArray(v); bou
    (a draw's data never spans two). Otherwise each draw's part is mapped without the driver's synchronization (the part
    is new to the GPU), and the storage replaced once full (orphaned: draws still reading the old one keep it). Either
    way the driver neither copies the data nor checks the GPU's use of the buffer per draw. */
+#ifdef __SWITCH__
+static GLuint dbuf; static GLsizeiptr dsize = 16 << 20, dused; static unsigned dgen;   /* (the Switch: the program's own memory) */
+#else
 static GLuint dbuf; static GLsizeiptr dsize = 64 << 20, dused; static unsigned dgen;
+#endif
 static uint8_t *dmap;   /* the mapping for good, or NULL */
 #define DSEG 4
 static GLsync dseg_fence[DSEG]; static int dseg;
@@ -402,7 +409,14 @@ static void wb_issue(Surf *s) {
     s->wb_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
     s->wb_pending = 1;
 }
+#ifdef __SWITCH__
+/* (EGL's own answer: the GX worker's context is made current without SDL, video_gl.c bind_surfaceless, and SDL said there
+   was none: no read-back ever landed on that thread, and a picture the game draws from another came from older bytes.
+   Federation Force's glow was its depth buffer, a cyan screen; 2026-12-20) */
+static int gl_current(void) { return eglGetCurrentContext() != EGL_NO_CONTEXT; }
+#else
 static int gl_current(void) { return SDL_GL_GetCurrentContext() != NULL; }
+#endif
 static void wb_drop(Surf *s) {   /* its read-back is not wanted any more (the guest's bytes are newer) */
     if (s->wb_fence && gl_current()) { glDeleteSync(s->wb_fence); s->wb_fence = NULL; }
     s->wb_pending = 0;
@@ -1214,7 +1228,13 @@ int pica_gl_init(void) {
             setup_program(prog_cpu[nd]);
             if (vs_int_sh && (prog_interp[nd] = rf_gl_link("pica_vs", vs_int_sh, fs_gen_sh[nd]))) setup_program(prog_interp[nd]);
         }
+#ifdef __SWITCH__
+        /* the vertex shaders on the CPU (pica_sw.c's NEON): as GLSL in Mesa 20.1's nouveau they drew torn shapes, and
+           compiling one held the game for seconds (2026-12-19, a course in Eden). PWR_GL_GPU_VS=1: on the GPU (A/B) */
+        gpu_vs = prog_interp[0] && prog_interp[1] && getenv("PWR_GL_GPU_VS");
+#else
         gpu_vs = prog_interp[0] && prog_interp[1] && !getenv("PWR_GL_CPU_VS");
+#endif
     }
     glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &ubo_align); if (ubo_align < 16) ubo_align = 16;
     {   /* the draws' buffer: within the driver's texel count for its R32UI view */
@@ -1272,6 +1292,9 @@ int pica_gl_init(void) {
                  (const char *)glGetString(GL_VENDOR), (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
     }
     state = 1;
+#ifdef __SWITCH__
+    { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("the 3D renderer made"); }
+#endif
     fprintf(stderr, "pica_gl: hardware renderer on (OpenGL %d.%d, %s depth range, vertex shaders on the %s, %s fragment shaders, program binaries %s, draw data %s)\n",
             rf_gl_version() / 10, rf_gl_version() % 10, clip_control ? "Vulkan's" : "OpenGL's", gpu_vs ? "GPU" : "CPU",
             spec_on ? "specialized" : "generic", get_program_binary && program_binary && program_parameteri ? "kept" : "unavailable",

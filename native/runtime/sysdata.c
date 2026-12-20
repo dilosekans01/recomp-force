@@ -22,9 +22,13 @@ int sysdata_path(const char *name, char *out, size_t n) {
     snprintf(out, n, "user/sysdata/%s", name);
     FILE *f = fopen(out, "rb");
     if (f) { fclose(f); return 1; }
+#ifdef __SWITCH__
+    snprintf(out, n, "romfs:/sysdata/%s", name);   /* (inside the .nro; SDL knows no base path there) */
+#else
     char *base = SDL_GetBasePath();
     snprintf(out, n, "%ssysdata/%s", base ? base : "", name);
     if (base) SDL_free(base);
+#endif
     if ((f = fopen(out, "rb"))) { fclose(f); return 1; }
     return 0;
 }

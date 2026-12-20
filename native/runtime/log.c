@@ -39,8 +39,14 @@
 #else
 #include <dirent.h>
 #include <fcntl.h>
+#ifndef __SWITCH__
 #include <sys/utsname.h>
+#endif
 #include <unistd.h>
+#endif
+#ifdef __SWITCH__
+#include "nx.h"
+#include <sys/statvfs.h>
 #endif
 #ifdef __ANDROID__
 #include <sys/system_properties.h>
@@ -48,7 +54,7 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #include <sys/mount.h>
-#elif !defined(_WIN32)
+#elif !defined(_WIN32) && !defined(__SWITCH__)
 #include <sys/vfs.h>
 #endif
 #ifdef _WIN32
@@ -228,6 +234,9 @@ static void *writer(void *arg) {
         DWORD got = 0;
         if (!ReadFile(g_read, in + have, (DWORD)(sizeof in - have), &got, NULL) || !got) break;
         const size_t n = got;
+#elif defined(__SWITCH__)
+        const size_t n = rf_nx_log_read(in + have, sizeof in - have);   /* (no pipes there: nx.c's buffer) */
+        if (!n) break;
 #else
         const ssize_t r = read(g_read, in + have, sizeof in - have);
         if (r < 0 && errno == EINTR) continue;
@@ -275,6 +284,8 @@ static void go_direct(void) {
     _dup2(fd, g_errfd); SetStdHandle(STD_ERROR_HANDLE, (HANDLE)_get_osfhandle(g_errfd));
     if (g_stdout_too) { _dup2(fd, g_outfd); SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(g_outfd)); }
     _close(fd);
+#elif defined(__SWITCH__)
+    rf_nx_log_direct(g_file);
 #else
     dup2(g_file, 2);
     if (g_stdout_too) dup2(g_file, 1);
@@ -444,6 +455,13 @@ int log_start(const char *dir) {
     if (g_stdout_too) { _setmode(g_outfd, _O_BINARY); SetStdHandle(STD_OUTPUT_HANDLE, (HANDLE)_get_osfhandle(g_outfd)); }
     _set_invalid_parameter_handler(iph);
     g_read = r;
+#elif defined(__SWITCH__)
+    /* no pipes or dup2 on the Switch: stderr (and stdout) write into nx.c's buffer, which the writer reads; nxlink's
+       console, when it started the program, gets the same lines */
+    if (g_file < 0) { g_path[0] = 0; return -1; }
+    fflush(stdout); fflush(stderr);
+    g_stdout_too = 1;
+    rf_nx_log_capture(1);
 #else
     if (g_file < 0) { g_path[0] = 0; return -1; }
     int fds[2];
@@ -490,6 +508,8 @@ static void os_text(char *out, size_t n) {
     __system_property_get("ro.product.manufacturer", maker); __system_property_get("ro.product.model", model);
     if (__system_property_get("ro.soc.model", soc) <= 0) __system_property_get("ro.board.platform", soc);
     snprintf(out, n, "Android %s (API %s) on a %s %s, chip %s", rel, sdk, maker, model, soc[0] ? soc : "?");
+#elif defined(__SWITCH__)
+    rf_nx_system_text(out, n);
 #elif defined(__APPLE__)
     char ver[64] = "", model[64] = ""; size_t a = sizeof ver, b = sizeof model;
     if (sysctlbyname("kern.osproductversion", ver, &a, NULL, 0)) snprintf(ver, sizeof ver, "?");
@@ -546,6 +566,8 @@ void log_drive(const char *path, char *out, size_t n) {
         }
     }
     snprintf(out, n, "%s%s (%s%s%s)", kind, letter, fs[0] ? fs : "file system not named", bus[0] ? ", " : "", bus);
+#elif defined(__SWITCH__)
+    snprintf(out, n, "%s", !strncmp(path, "sdmc:", 5) ? "the SD card" : "a drive the system did not name");
 #elif defined(__APPLE__)
     struct statfs s;
     if (statfs(path, &s)) { snprintf(out, n, "a drive the system did not name (%s)", strerror(errno)); return; }
@@ -573,6 +595,8 @@ void log_start_lines(void) {
     const int source = base && file_exists(probe);
 #if defined(__ANDROID__)
     snprintf(package, sizeof package, "the APK");
+#elif defined(__SWITCH__)
+    snprintf(package, sizeof package, "the Switch's .nro");
 #elif defined(__APPLE__)
     snprintf(package, sizeof package, "%s", source ? "built from source" : base && strstr(base, ".app/") ? "the macOS app" : "a macOS build");
 #elif defined(_WIN32)
@@ -585,6 +609,8 @@ void log_start_lines(void) {
     fprintf(stderr, "native: recomp-force %s, %s, build %s (%s), %s\n", RF_NATIVE_VERSION,
 #if defined(__ANDROID__)
             "Android"
+#elif defined(__SWITCH__)
+            "Switch"
 #elif defined(_WIN32)
             "Windows"
 #elif defined(__APPLE__)
@@ -606,6 +632,8 @@ void log_start_lines(void) {
         const char *who =
 #ifdef __ANDROID__
             "the app";
+#elif defined(__SWITCH__)
+            by && !strcmp(by, "launcher") ? "the launcher's Play" : "the homebrew menu (recomp-force.nro with the game's arguments)";
 #else
             by && !strcmp(by, "launcher") ? "the launcher's Play" : by && !strcmp(by, "direct") ? "the direct start (recomp-force-direct)"
             : "itself (recomp-force --play, no launcher)";

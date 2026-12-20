@@ -29,8 +29,12 @@ typedef int socklen_t;
 #define CLOSESOCK closesocket
 #else
 #include <arpa/inet.h>
+#ifdef __SWITCH__
+#include "nx.h"   /* (its C library has no getifaddrs: the system's own answer) */
+#else
 #include <ifaddrs.h>
 #include <net/if.h>
+#endif
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -536,6 +540,9 @@ static void net_open(void) {
 #ifdef _WIN32
     static int wsa; if (!wsa) { WSADATA d; wsa = WSAStartup(MAKEWORD(2, 2), &d) == 0; }
 #endif
+#ifdef __SWITCH__
+    if (!rf_nx_network()) { fprintf(stderr, "uds: the Switch's network could not be opened: no local play\n"); return; }
+#endif
     u.sock = socket(AF_INET, SOCK_DGRAM, 0);
     if (u.sock == INVALID_SOCKET) { fprintf(stderr, "uds: no socket: local play has no network\n"); return; }
     const int on = 1;
@@ -573,6 +580,9 @@ static int local_broadcasts(uint32_t *out, int max) {
         if (!(fl & IFF_UP) || (fl & IFF_LOOPBACK) || !(fl & IFF_BROADCAST)) continue;
         out[n++] = ii[i].iiAddress.AddressIn.sin_addr.s_addr | ~ii[i].iiNetmask.AddressIn.sin_addr.s_addr;
     }
+#elif defined(__SWITCH__)
+    uint32_t bc;
+    if (n < max && rf_nx_broadcast(&bc)) out[n++] = bc;
 #else
     struct ifaddrs *ifs = NULL;
     if (getifaddrs(&ifs) != 0) return 0;

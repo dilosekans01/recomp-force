@@ -19,6 +19,9 @@
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
+#ifdef __SWITCH__
+#include "nx.h"
+#endif
 #if defined(__linux__)
 #include <sys/syscall.h>
 #elif defined(__APPLE__)
@@ -26,6 +29,14 @@
 #endif
 
 #define MAX_HANDLES 4096
+/* A guest thread's host stack: 64 MiB of address space, which Linux, macOS and Windows commit only as it is used. The
+   Switch commits a thread's whole stack at once, and each of the game's ~14 threads took 64 MiB of the program's memory
+   (the homebrew menu started from the album has ~200 MiB in all): 4 MiB there. */
+#ifdef __SWITCH__
+#define GUEST_HOST_STACK (4u << 20)
+#else
+#define GUEST_HOST_STACK (64u << 20)
+#endif
 #define MAX_THREADS 32
 #define TICKS_PER_SEC 268111856ull
 
@@ -323,6 +334,9 @@ static int nregions;
 void k_add_region(uint32_t base, uint32_t size, uint32_t perm, uint32_t state) {
     size = (size + 0xfff) & ~0xfffu;
     if (!size) return;
+#ifdef __SWITCH__
+    rt_mem_commit(base, size);   /* (nothing is behind the 3DS's memory there until it is given: nx.c) */
+#endif
     for (int i = 0; i < nregions; i++)          /* grow an allocation that continues one */
         if (regions[i].base + regions[i].size == base && regions[i].state == state && regions[i].perm == perm) { regions[i].size += size; return; }
     if (nregions < MAX_REGIONS) regions[nregions++] = (Region){ base, size, perm, state };
@@ -434,6 +448,8 @@ int k_cpu_threads(void) {
 #ifdef _WIN32
     DWORD n = GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
     return n ? (int)n : 1;
+#elif defined(__SWITCH__)
+    return 3;   /* an application's cores (the fourth is the system's) */
 #else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     return n > 0 ? (int)n : 1;
@@ -592,7 +608,7 @@ static void svc_body(CPU *c, uint32_t num, uint32_t pc) {
         nt->cpu.tls = VA_TLS + 0x200u * (uint32_t)nt->index;
         nt->cpu.r[0] = c->r[2]; nt->cpu.r[13] = c->r[3]; nt->cpu.r[14] = EXIT_MAGIC;
         ThreadStart *s = malloc(sizeof *s); s->t = nt;
-        pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
+        pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, GUEST_HOST_STACK);
         pthread_create(&th, &at, thread_main, s); pthread_detach(th);
         k_trace("CreateThread entry=%08x prio=%d cpu=%d lr=%08x -> %x", c->r[1], (int)c->r[0], (int)c->r[4], c->r[14], nt->handle);
         c->r[0] = RES_OK; c->r[1] = nt->handle; return;
@@ -862,7 +878,7 @@ static void *main_thread(void *p) { MainStart *m = p; k_game_thread(); m->ret = 
 /* run the guest main thread on its own host thread (recompiled code nests deeply on the host stack) */
 volatile int *k_start_main(uint32_t entry) {
     static MainStart m; m.entry = entry;
-    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
+    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, GUEST_HOST_STACK);
     pthread_create(&th, &at, main_thread, &m); pthread_detach(th);
     return &m.done;
 }
@@ -1121,7 +1137,7 @@ void k_state_resume(void) {
         if (!t || t->finished) continue;
         if (t->spawn) {
             t->spawn = 0;
-            pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64u << 20);
+            pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, GUEST_HOST_STACK);
             pthread_create(&th, &at, thread_resume_main, t); pthread_detach(th);
         } else { t->abandon = 0; pthread_cond_signal(&tcv[i]); }
     }

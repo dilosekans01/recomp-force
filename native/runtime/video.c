@@ -156,7 +156,11 @@ static const char *aspect_names[3] = { "keep", "integer", "stretch" };
 static const char *fs_names[3] = { "off", "borderless", "exclusive" };
 enum { R_AUTO, R_VULKAN, R_OPENGL };
 static const char *renderer_names[3] = { "auto", "vulkan", "opengl" };
+#ifdef __SWITCH__
+static int opt_renderer = R_OPENGL;   /* (the Switch's homebrew has no Vulkan: OpenGL, Mesa's) */
+#else
 static int opt_renderer = R_AUTO;   /* the graphics API (video_init): auto = Vulkan with 1.3, else OpenGL, else Vulkan without 1.3 */
+#endif
 static int opt_layout = L_STACKED, opt_filter = F_NEAREST, opt_aspect = 0, opt_fs = 0, opt_auto_gameplay = L_LARGE;
 static int opt_res = 1, opt_aniso = 1, opt_fps = 0, opt_vsync = 1, opt_res_match = 0; static float opt_sharp = 0.25f;
 static int opt_select_layout = 2;   /* the gamepad's Back/Select button: 0 3DS Select, 1 the next screen layout, 2 these settings (F1),
@@ -186,7 +190,11 @@ int video_option(const char *name, const char *value) {
     else if (!strcmp(name, "aspect") && (i = pick(value, aspect_names, 3)) >= 0) opt_aspect = i;
     else if (!strcmp(name, "fullscreen") && (i = pick(value, fs_names, 3)) >= 0) { opt_fs = i; if (i) fs_last = i; }
     else if (!strcmp(name, "auto_gameplay") && (i = pick(value, layout_names, L_AUTO)) >= 0) opt_auto_gameplay = i;
-    else if (!strcmp(name, "renderer") && (i = pick(value, renderer_names, 3)) >= 0) opt_renderer = i;
+    else if (!strcmp(name, "renderer") && (i = pick(value, renderer_names, 3)) >= 0) {
+#ifndef __SWITCH__   /* (OpenGL is all there is) */
+        opt_renderer = i;
+#endif
+    }
     else if (!strcmp(name, "window_aspect")) {
         float a = 0, b = 1; if ((sscanf(value, "%f:%f", &a, &b) < 1) || b <= 0 || a / b < 1.f || a / b > 4.f) return -1;
         opt_window_aspect = a / b;
@@ -219,7 +227,7 @@ static void display_line(void) {
     char dpi[32] = ""; float ddpi = 0;
     if (d >= 0 && !SDL_GetDisplayDPI(d, &ddpi, NULL, NULL) && ddpi > 0) snprintf(dpi, sizeof dpi, ", %.0f%% scaling", ddpi / 96.f * 100.f);
     fprintf(stderr, "video: display: the window %s, %dx%d; the display %dx%d at %d Hz (%d of %d)%s; layout %s, window aspect %.2f\n",
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
             "the whole screen",
 #else
             opt_fs == 1 ? "borderless fullscreen" : opt_fs == 2 ? "exclusive fullscreen" : "windowed",
@@ -227,7 +235,7 @@ static void display_line(void) {
             ww, wh, dm.w, dm.h, dm.refresh_rate, d + 1, SDL_GetNumVideoDisplays(), dpi, layout_names[opt_layout], opt_window_aspect);
 }
 static void apply_fullscreen(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     return;   /* always the whole screen there (video_init) */
 #endif
     SDL_SetWindowFullscreen(win, opt_fs == 1 ? SDL_WINDOW_FULLSCREEN_DESKTOP : opt_fs == 2 ? SDL_WINDOW_FULLSCREEN : 0);
@@ -237,14 +245,14 @@ static void apply_fullscreen(void) {
    first, a small window with a blank title bar in the middle of the screen (2026-11-14, the user's video: "a flash"
    as the game started from Steam) */
 static Uint32 hidden_until_fullscreen(void) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(__SWITCH__)
     return 0;
 #else
     return opt_fs ? SDL_WINDOW_HIDDEN : 0;
 #endif
 }
 static void show_fullscreen(void) {
-#ifndef __ANDROID__
+#if !defined(__ANDROID__) && !defined(__SWITCH__)
     SDL_ShowWindow(win);
     SDL_RaiseWindow(win);
 #endif
@@ -337,7 +345,7 @@ static VkFormat target_fmt;
 static VkSampler smp_linear;
 static VkDescriptorSetLayout dsl;
 static VkPipelineLayout play;
-static VkPipeline pipe, pipe_easu, pipe_rcas, pipe_rgba, pipe_rf;   /* pipe_rf: Samus Returns' compositor (rf.vert/rf.frag, play_rf) */
+static VkPipeline pipe_present, pipe_easu, pipe_rcas, pipe_rgba, pipe_rf;   /* pipe_rf: Samus Returns' compositor (rf.vert/rf.frag, play_rf) */
 static VkPipeline pipe_ui, pipe_rf_ui;   /* the same into the HDR interface layer (coverage in alpha) */
 static VkDescriptorSetLayout dsl_hdr; static VkPipelineLayout play_hdr; static VkPipeline pipe_hdr; static VkFormat pipe_hdr_fmt;
 static Img ui_layer;   /* HDR, stereo: the interface, over the game (premultiplied, gamma-encoded) */
@@ -467,11 +475,11 @@ static int gpu_init(void) {
     static const uint32_t fs_rcas[] =
 #include "fsr_rcas.frag.inc"
     ;
-    pipe = make_pipe(fs_present, sizeof fs_present, target_fmt);
+    pipe_present = make_pipe(fs_present, sizeof fs_present, target_fmt);
     pipe_easu = make_pipe(fs_easu, sizeof fs_easu, VK_FORMAT_R8G8B8A8_UNORM);
     pipe_rcas = make_pipe(fs_rcas, sizeof fs_rcas, target_fmt);
     pipe_rgba = make_pipe(fs_present, sizeof fs_present, VK_FORMAT_R8G8B8A8_UNORM);
-    if (!pipe || !pipe_easu || !pipe_rcas || !pipe_rgba) return -1;
+    if (!pipe_present || !pipe_easu || !pipe_rcas || !pipe_rgba) return -1;
     {   /* Samus Returns' compositor: its own push constants (RfPush) */
         static const uint32_t vs_rf[] =
 #include "rf.vert.inc"
@@ -1249,8 +1257,16 @@ static int gl_open(int win_w, int win_h) {
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
+#ifdef __SWITCH__
+    {   /* the whole screen, at the display's size (1280x720 in the hand, 1920x1080 docked) */
+        SDL_DisplayMode dm;
+        if (!SDL_GetDesktopDisplayMode(0, &dm) && dm.w > 0 && dm.h > 0) { win_w = dm.w; win_h = dm.h; }
+    }
+    win = SDL_CreateWindow("Metroid Prime: Federation Force", 0, 0, win_w, win_h, SDL_WINDOW_OPENGL | SDL_WINDOW_FULLSCREEN);
+#else
     win = SDL_CreateWindow("Metroid Prime: Federation Force", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
                            SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | hidden_until_fullscreen());
+#endif
     if (!win) { snprintf(gl_error, sizeof gl_error, "%s", SDL_GetError()); fprintf(stderr, "video: OpenGL window: %s\n", gl_error); return -1; }
     SDL_SetWindowMinimumSize(win, BOT_W, SCR_H);
     if (opt_fs) { apply_fullscreen(); show_fullscreen(); }
@@ -1271,7 +1287,24 @@ static void gl_close(void) {
 #endif
 
 static void pads_prepare(void), pads_start(void);   /* (the gamepads, below) */
+#ifdef __SWITCH__
+/* The launcher's Play: its window and OpenGL contexts stay open for the game, which runs next in the same program
+   (main.c). Closed and opened again, some of the memory given back still belonged to the graphics driver (the 3DS's
+   memory could not be mapped from it: 0xd401), and the new contexts' shaders could not be read (2026-12-19, in Eden). */
+static int handed_over;
+void video_keep_open(void) { handed_over = use_gl && win; }
+#endif
 int video_init(int scale) {
+#ifdef __SWITCH__
+    if (handed_over) {
+        handed_over = 0;
+        gl_interval();
+        if (opt_res_match) { int w, h; drawable_size(&w, &h); match_resolution(w, h); }   /* --resolution=0 */
+        fprintf(stderr, "video: the launcher's window taken over\n");
+        display_line();
+        return 0;
+    }
+#endif
     /* every pad's face buttons by position (A = bottom), as input.c, glyphs.cpp and the settings take them: SDL 2 names a
        Nintendo pad's by label unless told (its A, on the right, came as SDL's A, the bottom button) */
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, "0");
@@ -2715,8 +2748,8 @@ int video_frame(void) {
                 /* a screen decoded on the CPU (no copy at the internal resolution: hi_screen) gets FXAA and the colors here */
                 float g[4]; const int grade = rf_grade(g), fx = rf_fxaa();
                 const int ft = s_top == &tex_top && fx ? 4 : f, fb = sb == &tex_bot && fx ? 4 : f;
-                gpu_quad_view(pipe, s_top->view, s_top->w, s_top->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, r_top, W, H, ft, 0, g, grade && s_top == &tex_top);
-                gpu_quad_view(pipe, sb->view, sb->w, sb->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, rb, W, H, fb, 0, g, grade && sb == &tex_bot);
+                gpu_quad_view(pipe_present, s_top->view, s_top->w, s_top->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, r_top, W, H, ft, 0, g, grade && s_top == &tex_top);
+                gpu_quad_view(pipe_present, sb->view, sb->w, sb->h, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, 0, rb, W, H, fb, 0, g, grade && sb == &tex_bot);
             }
             if (layered) {   /* HDR, stereo: the interface goes into its own layer (HDR: at paper white in hdr.frag) */
                 end_pass();
@@ -2736,7 +2769,7 @@ int video_frame(void) {
             }
         }
         if (!rf_overlay_visible() && now_s() < toast_until && tex_toast.img)   /* layout label, top center (pixel for pixel) */
-            gpu_quad(layered ? pipe_ui : pipe, &tex_toast, (Rect){ floorf((W - (float)tex_toast.w) / 2), 12, (float)tex_toast.w, (float)tex_toast.h, 1 }, W, H, 0, 1, NULL);
+            gpu_quad(layered ? pipe_ui : pipe_present, &tex_toast, (Rect){ floorf((W - (float)tex_toast.w) / 2), 12, (float)tex_toast.w, (float)tex_toast.h, 1 }, W, H, 0, 1, NULL);
         vk_mark(cmdbuf, VKM_MENU, frame_mark);
         rf_overlay_draw(cmdbuf, eye_w(), eye_h());   /* the settings, the FPS counter, the hints: last */
         end_pass();
@@ -2895,6 +2928,9 @@ VkResult video_queue_submit(uint32_t n, const VkCommandBuffer *cbs, VkFence f) {
 }
 
 void video_shutdown(void) {
+#ifdef __SWITCH__
+    if (handed_over) return;   /* (the game takes the window over) */
+#endif
     safe_end();
     if (dev) { queue_acquire(); vk_wait_device(dev); queue_release(); if (gpu_ok) rf_overlay_shutdown(); }
 #ifdef RF_OPENGL

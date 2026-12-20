@@ -53,6 +53,10 @@
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
+#ifdef __SWITCH__
+#include "nx.h"
+#include "android.h"
+#endif
 #ifdef __ANDROID__
 #include "android.h"
 #include <SDL_hints.h>
@@ -433,6 +437,9 @@ static void *watchdog(void *arg) {
         usleep(25000);
 #endif
         const double t = now_s();
+#ifdef __SWITCH__
+        { static double mem_t; static int mem_n; if (mem_n < 20 && t - mem_t >= 2) { mem_t = t; mem_n++; rf_nx_memory_line("every 2 s"); } }
+#endif
         log_tick();   /* the log's lines so far, to its writer every 100 ms (log.c) */
         if (g_booted) long_frames(t);
         for (int i = 0; i < STAGE_COUNT; i++) {
@@ -599,6 +606,8 @@ static LONG WINAPI log_heap_corruption(EXCEPTION_POINTERS *e) {
     if (e && e->ExceptionRecord && e->ExceptionRecord->ExceptionCode == 0xC0000374u) log_flush_on_crash(e);
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#elif defined(__SWITCH__)
+static void crash_report(void) { rf_nx_crash_report(); }   /* (nx.c: libnx's exception handler) */
 #else
 /* A crash (Linux, Android, macOS): the log so far, then the signal, where it struck and the calls that led there (each
    as library+offset and the nearest exported name), before the system's own handling carries on (Android's tombstone,
@@ -692,6 +701,8 @@ static double process_cpu_s(void) {
     ULARGE_INTEGER k, u; k.LowPart = kernel.dwLowDateTime; k.HighPart = kernel.dwHighDateTime;
     u.LowPart = user.dwLowDateTime; u.HighPart = user.dwHighDateTime;
     return (double)(k.QuadPart + u.QuadPart) * 1e-7;
+#elif defined(__SWITCH__)
+    return 0;   /* (no such count for a whole process there) */
 #else
     struct rusage r; if (getrusage(RUSAGE_SELF, &r)) return 0;
     return (double)(r.ru_utime.tv_sec + r.ru_stime.tv_sec) + (r.ru_utime.tv_usec + r.ru_stime.tv_usec) * 1e-6;
@@ -708,6 +719,8 @@ static void cpu_name(char *out, size_t n) {
     }
 #elif defined(__APPLE__)
     size_t size = n; if (sysctlbyname("machdep.cpu.brand_string", out, &size, NULL, 0)) out[0] = 0;
+#elif defined(__SWITCH__)
+    snprintf(out, n, "NVIDIA Tegra X1 (4 Cortex-A57 cores, 3 of them the game's)");
 #else
     FILE *f = fopen("/proc/cpuinfo", "r"); char line[256];
     while (f && fgets(line, sizeof line, f)) {   /* x86's "model name"; on ARM "Hardware", where there is one */
@@ -725,6 +738,10 @@ static double memory_gb(void) {
 #ifdef _WIN32
     MEMORYSTATUSEX m; memset(&m, 0, sizeof m); m.dwLength = sizeof m;
     return GlobalMemoryStatusEx(&m) ? (double)m.ullTotalPhys / 1073741824.0 : 0;
+#elif defined(__SWITCH__)
+    uint64_t total, used;   /* what this program may use (an application's share of the 4 GB) */
+    rf_nx_memory(&total, &used);
+    return (double)total / 1073741824.0;
 #else
     long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
     return pages > 0 && size > 0 ? (double)pages * (double)size / 1073741824.0 : 0;
@@ -739,6 +756,10 @@ static double memory_free_gb(void) {   /* what the computer has left at the star
     while (f && fgets(l, sizeof l, f)) sscanf(l, "MemAvailable: %ld kB", &avail);
     if (f) fclose(f);
     return avail > 0 ? (double)avail / 1048576.0 : 0;
+#elif defined(__SWITCH__)
+    uint64_t total, used;
+    rf_nx_memory(&total, &used);
+    return total > used ? (double)(total - used) / 1073741824.0 : 0;
 #else
     return 0;
 #endif
@@ -799,6 +820,22 @@ static void load_line(double seconds, unsigned game_frames, double frame_max_ms,
             threads_busy, threads, limit);
 }
 
+#if defined(__ANDROID__) || defined(__SWITCH__)
+/* user/env.txt: test switches (PWR_..., one NAME=value a line, # comments), as a PC's environment would give them; a
+   phone or a Switch has no other way to set them */
+static void user_env_file(void) {
+    FILE *ef = fopen("user/env.txt", "r"); char line[512];
+    while (ef && fgets(line, sizeof line, ef)) {
+        char *e = line + strcspn(line, "\r\n"); *e = 0;
+        char *eq = strchr(line, '=');
+        if (line[0] == '#' || !eq || eq == line) continue;
+        *eq = 0; setenv(line, eq + 1, 1);
+        fprintf(stderr, "native: user/env.txt: %s=%s\n", line, eq + 1);
+    }
+    if (ef) fclose(ef);
+}
+#endif
+
 #ifdef __ANDROID__
 /* The Android app runs one of the two in each process (android.c): the launcher (no arguments), whose Play starts the
    app again with the game's arguments, or the game, after which the app comes back as the launcher (Quit, the game's
@@ -817,17 +854,7 @@ int main(int argc, char **argv) {   /* SDL_main */
         mkdir("user", 0777);
         log_start("user/logs");   /* this session's own log (log.c); the launcher's is its own */
         video_keep_crashed_log(log_path());   /* (a start that ended while opening the graphics: video.c) */
-        /* user/env.txt: test switches (PWR_..., one NAME=value a line, # comments), as a PC's environment would give them;
-           a phone has no other way to set them */
-        FILE *ef = fopen("user/env.txt", "r"); char line[512];
-        while (ef && fgets(line, sizeof line, ef)) {
-            char *e = line + strcspn(line, "\r\n"); *e = 0;
-            char *eq = strchr(line, '=');
-            if (line[0] == '#' || !eq || eq == line) continue;
-            *eq = 0; setenv(line, eq + 1, 1);
-            fprintf(stderr, "native: user/env.txt: %s=%s\n", line, eq + 1);
-        }
-        if (ef) fclose(ef);
+        user_env_file();
     }
     g_android_argc = argc; g_android_argv = (const char *const *)argv;
     const int r = rf_main(argc, argv);
@@ -838,6 +865,35 @@ int main(int argc, char **argv) {   /* SDL_main */
        refused with VK_ERROR_NATIVE_WINDOW_IN_USE_KHR) */
     fflush(NULL);
     _exit(r);
+}
+#undef main
+#define main rf_main
+#endif
+
+#ifdef __SWITCH__
+/* The Switch (nx.c) starts no second program, so the launcher (no arguments) and the game run one after the other in this
+   one: Play closes the launcher's window (rf_nx_play keeps the game's arguments), then the game opens its own. One log
+   has both. The end of either ends the whole program (Quit, Restart, a failure to start), back to the Switch's HOME
+   menu: its threads cannot all be stopped, and the homebrew loader would start the next .nro beside them. */
+static int rf_main(int argc, char **argv);
+int main(int argc, char **argv) {
+    rf_nx_start(&argc, &argv);   /* the .nro's folder (user/ beside it), nxlink's console, user/switch-args.txt */
+    mkdir("user", 0777);
+    log_start("user/logs");   /* this session's log (log.c), the launcher's lines in it too */
+    video_keep_crashed_log(log_path());   /* (a start that ended while opening the graphics: video.c) */
+    user_env_file();
+    rf_nx_clocks();
+    const int launcher = argc <= 1 || !strcmp(argv[1], "--launcher") || !strcmp(argv[1], "--direct");
+    int r = rf_main(argc, argv);
+    if (launcher && rf_nx_play_args(&argc, &argv)) {   /* Play: the game (it ends the program itself) */
+        extern void rf_overlay_launcher_done(void);
+        rf_overlay_launcher_done();
+        r = rf_main(argc, argv);
+    }
+    else if (launcher) { log_finish("the launcher was closed"); rf_nx_game_end(); }
+    fflush(NULL);
+    log_finish("the game could not start"); rf_nx_game_end();   /* (the log says why) */
+    return r;
 }
 #undef main
 #define main rf_main
@@ -899,8 +955,8 @@ int main(int argc, char **argv) {
     if (!module) {
 #ifdef _WIN32
         snprintf(module_path, sizeof module_path, "user/rf/recomp/rf_aot.dll");
-#elif defined(__ANDROID__)
-        snprintf(module_path, sizeof module_path, "user/rf/recomp-android/librf_aot.so");   /* built on a PC */
+#elif defined(__ANDROID__) || defined(__SWITCH__)
+        snprintf(module_path, sizeof module_path, "user/rf/recomp-android/librf_aot.so");   /* built on a PC (the Switch runs Android's) */
 #elif defined(__APPLE__)
         snprintf(module_path, sizeof module_path, "user/rf/recomp/librf_aot.dylib");
 #else
@@ -946,6 +1002,9 @@ int main(int argc, char **argv) {
     module = rf_android_module(module);   /* to the app's private folder, where Android loads code from */
 #endif
     if (rt_module_load(module)) return 1;
+#ifdef __SWITCH__
+    rf_nx_memory_line("the native code loaded");
+#endif
     rf_patches_module_loaded();
     if (!g_samus_returns) { extern void ff_module_loaded(void); ff_module_loaded(); }   /* Federation Force (rf/ff_screen.cpp) */
     if (g_code_orig) {   /* a game mod changed the code: the functions it changed run on the interpreter */
@@ -958,7 +1017,13 @@ int main(int argc, char **argv) {
     dsp_set_volume(g_mute ? 0.f : (float)volume / 100.f);
     rf_overlay_start(video_fullscreen(), video_resolution(), video_vsync(), g_mute ? 0 : volume, video_aniso(), video_filter_fsr(),
                       power_saving);
+#ifdef __SWITCH__
+    rf_nx_memory_line("before the graphics");
+#endif
     if (video_init(scale)) { fprintf(stderr, "native: video init failed\n"); video_explain(log_path()[0] ? log_path() : "user/logs"); return 1; }
+#ifdef __SWITCH__
+    rf_nx_memory_line("the graphics open");
+#endif
     settings_line(fps);
     fprintf(stderr, "native: boot (input=%s, audio=%s)\n", g_input_none ? "none" : "default", g_mute ? "muted" : "on");
 
@@ -1176,6 +1241,8 @@ int main(int argc, char **argv) {
     fflush(NULL);
 #ifdef __ANDROID__
     android_after_game(g_exit == RF_EXIT_RESTART, *done || g_exit == 0);   /* the window closed: the app stays closed */
+#elif defined(__SWITCH__)
+    rf_nx_game_end();   /* the whole program, its threads with it (Restart and Quit too: started again from the homebrew menu) */
 #endif
     _exit(g_exit > 0 ? g_exit : 0);
 #endif
