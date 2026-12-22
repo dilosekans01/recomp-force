@@ -356,10 +356,13 @@ void SetShift(float shift) {
 
 }  // namespace
 float MapScale();                         // the HUD pieces' places (further down)
+float AmmoScale();
 bool HudPieceRect(int piece, float r[4]);
 void PieceSize(int piece, float& across, float& down);   // (a HUD piece's size in the view)
 extern std::atomic<float> piece_native[2][4];   // (the life bar's and the score's last frame as the game draws them, further down)
-std::atomic<double> piece_at[2];                // (and when)
+std::atomic<double> piece_at[4];                // (and when)
+std::atomic<float> ammo_native[4];              // the AUX ammo strip's last box in the touch screen's units (bx0 by0 bx1 by1)
+std::atomic<bool> ammo_seen{false};
 constexpr int kHudHidden = 3;             // a HUD piece's place: none (the HUD page's grid: not shown)
 void MapArt(float a[4]);                  // the map's visible part in the touch screen's buffer
 void MapArtUpdate(const RfAnarkQuad& radar);
@@ -826,6 +829,17 @@ static bool LoadoutShown(const RfAnarkQuad* q, int n) {
     }
     return frames >= 9;
 }
+// The solo loadout (issue #5): its own layout has fewer slot frames (not LoadoutShown's nine), READY at the bottom and
+// a TOOLKIT button; told by their visible texts, so a controller's R can still reach READY
+static bool SoloLoadoutShown(const RfAnarkQuad* q, int n) {
+    bool ready = false, toolkit = false;
+    for (int i = 0; i < n; i++) {
+        if (q[i].kind != 4 || q[i].rgba[3] <= .04f) continue;
+        ready |= q[i].key == 0xD9EF7F8Bu;
+        toolkit |= q[i].key == 0x4D9C69B4u;
+    }
+    return ready && toolkit;
+}
 static thread_local int top_screen;
 static thread_local bool top_dialog, top_anchor;
 // The loadout (ff_anark_layout, for ff_anark_top_layout on the same thread): the panels' scale, where the gear ends at the
@@ -842,6 +856,7 @@ constexpr int kLoadoutCells = 20;
 static std::atomic<float> loadout_cell[kLoadoutCells][8];
 static std::atomic<int> loadout_ncells{0};
 static std::atomic<bool> loadout_toolkit{false};   // (the game's toolkit view is up: Y may close it)
+static std::atomic<bool> loadout_solo{false};      // (the solo loadout: its whole touch screen, scaled; ff_panel_touch maps the mouse)
 static thread_local float anchor_box[4];
 // Set Preset's rows as placed, for the mouse (ff_panel_touch): their band up the touch screen and how far across they
 // were moved from where the game has them
@@ -1203,7 +1218,9 @@ extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, R
         if (screen == kScreenOther && seen.size() >= 8) screen = kScreenMessages;
     }
     // (the loadout before the MODs grid's counts: its slots' numbers have the same key)
+    bool solo_load = false;
     if (screen == kScreenOther && LoadoutShown(q, n)) screen = kScreenLoadout;
+    else if (screen == kScreenOther && SoloLoadoutShown(q, n)) { screen = kScreenLoadout; solo_load = true; }
     if (screen == kScreenOther && (counts >= 8 || ff_anark_mods_grid())) screen = kScreenMods;
     // The loadout once READY is pressed in co-op (2026-12-15, the user's clip at 5:22: "duplicate screens or something.
     // it's not right"): the game slides the gear away and waits for the others, "WAITING FOR EVERYONE TO READY UP"
@@ -1267,7 +1284,79 @@ extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, R
             pl->sx = S; pl->sy = S / k; pl->x0 = pl->y0 = 0; pl->cards = 0;
             static bool told;
             if (!told) { told = true; std::fprintf(stderr, "menu: the loadout after READY: one waiting line and its countdown under the panels (the gear gone)\n"); }
+        } else if (!pl->dialog && screen == kScreenLoadout && solo_load) {
+            // The solo loadout (issue #5: solo play uses another layout, four slot cards and a TOOLKIT button, which
+            // LoadoutShown does not tell, so none of the co-op layout was applied and READY could not be pressed with a pad):
+            // the whole touch screen scaled evenly in the band under the top panels, the port's "READY [R]" under it at the
+            // right; R and a click on it tap the game's READY (ff_menu_input, ff_panel_touch).
+            const float m = 6.f, W = 400.f * k;
+            const float fd = std::clamp(std::min((W - 3.f * m) / (360.f + 392.f), 240.f * .42f / 123.f), .3f, 1.f);
+            const float th = std::clamp(16.f * fd, 8.f, 13.f);
+            const float top = 240.f - m - 123.f * fd - m;
+            const float bottom = m + th * 1.35f + m;
+            const float s = std::clamp(std::min((top - bottom) / 240.f, (W - 2.f * m) / 320.f), .05f, 1.f);
+            const float sy = s / k;
+            uint32_t ready = 0;
+            for (int i = 0; i < n; i++) if (q[i].kind == 4 && q[i].key == 0xD9EF7F8Bu && q[i].button) { ready = q[i].button; break; }
+            auto port_word = [&](int i) { return q[i].key == RF_ANARK_KEY_LOADOUT_MODS || q[i].key == RF_ANARK_KEY_LOADOUT_MSGS || q[i].key == RF_ANARK_KEY_LOADOUT_READY; };
+            float ready_box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            int kept = 0;
+            for (int i = 0; i < n; i++) {
+                mv[i] = RfOverlayMove{};
+                if (port_word(i)) continue;
+                mv[i].keep = 1; kept++;
+                if (ready && q[i].button == ready && q[i].kind == 2) {
+                    float b[4]; touch_box(i, b);
+                    ready_box[0] = std::min(ready_box[0], b[0]); ready_box[1] = std::min(ready_box[1], b[1]);
+                    ready_box[2] = std::max(ready_box[2], b[2]); ready_box[3] = std::max(ready_box[3], b[3]);
+                }
+            }
+            if (!kept) return 0;
+            pl->sx = s; pl->sy = sy;
+            pl->x0 = static_cast<int>(std::lround(bottom + ((top - bottom) - 240.f * s) * .5f));
+            pl->y0 = static_cast<int>(std::lround(200.f - 160.f * sy));
+            pl->clip = 0; pl->cards = 0; pl->card_rgba[3] = 0.f;
+            loadout_fd = fd; loadout_gear_right = W; loadout_bottom = bottom;
+            float reg[4] = {0.f, 0.f, 0.f, 0.f};
+            float T[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < n; i++) {
+                if (q[i].key != RF_ANARK_KEY_LOADOUT_READY) continue;
+                float b[4]; touch_box(i, b);
+                T[0] = std::min(T[0], b[0]); T[1] = std::min(T[1], b[1]); T[2] = std::max(T[2], b[2]); T[3] = std::max(T[3], b[3]);
+            }
+            if (T[2] - T[0] > .5f) {
+                const float g = th * 1.35f / ((T[2] - T[0]) * s);
+                const float ax = T[0], ay = T[1], bx = m, by = m / k;
+                const float dx = (bx - pl->x0) / s - ax, dy = (by - pl->y0) * k / s - ay;
+                for (int i = 0; i < n; i++) {
+                    if (q[i].key != RF_ANARK_KEY_LOADOUT_READY) continue;
+                    mv[i].keep = 1; mv[i].grow = g; mv[i].grow_x = ax; mv[i].grow_y = ay; mv[i].dx = dx; mv[i].dy = dy;
+                }
+                reg[0] = ax + (T[0] - ax) * g + dx; reg[2] = ax + (T[2] - ax) * g + dx;
+                reg[1] = ay + (T[1] - ay) * g + dy; reg[3] = ay + (T[3] - ay) * g + dy;
+            }
+            int taps[3][2] = {{-1, -1}, {-1, -1}, {-1, -1}};
+            if (ready_box[2] > ready_box[0]) {
+                taps[2][0] = std::clamp(static_cast<int>(320.f - (ready_box[1] + ready_box[3]) * .5f), 1, 318);
+                taps[2][1] = std::clamp(static_cast<int>(240.f - (ready_box[0] + ready_box[2]) * .5f), 1, 238);
+            }
+            for (int line = 0; line < 3; line++) {
+                for (int c = 0; c < 4; c++) loadout_reg[line][c].store(line == 2 ? reg[c] : 0.f, std::memory_order_relaxed);
+                loadout_tap[line][0].store(taps[line][0], std::memory_order_relaxed); loadout_tap[line][1].store(taps[line][1], std::memory_order_relaxed);
+            }
+            loadout_ncells.store(0, std::memory_order_relaxed);
+            loadout_toolkit.store(false, std::memory_order_relaxed);
+            loadout_solo.store(true, std::memory_order_relaxed);
+            loadout_until.store(NowS() + .25, std::memory_order_relaxed);
+            menu_sx.store(pl->sx, std::memory_order_relaxed); menu_sy.store(pl->sy, std::memory_order_relaxed);
+            menu_x0.store(static_cast<float>(pl->x0), std::memory_order_relaxed); menu_y0.store(static_cast<float>(pl->y0), std::memory_order_relaxed);
+            static float told_solo = -1.f;
+            if (std::fabs(told_solo - s) > .01f) {
+                told_solo = s;
+                std::fprintf(stderr, "menu: the solo loadout: the touch screen whole at %.2f under the panels, READY as a word (tap at %d,%d)\n", s, taps[2][0], taps[2][1]);
+            }
         } else if (!pl->dialog && screen == kScreenLoadout) {
+            loadout_solo.store(false, std::memory_order_relaxed);
             // The loadout. 2026-12-09 the touch screen whole over the view; 12-10 against its right edge, then its grid as
             // a block there with the port's "MODs" and "Messages" at the bottom-left. Then (2026-12-10, the user's
             // metroid2.png: the panels circled in blue drawn out to the top's corners, the players' bar and READY in red
@@ -3145,28 +3234,69 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         if (!all && (!P::show_minimap.load(std::memory_order_relaxed) || P::hud_place[2].load(std::memory_order_relaxed) == kHudHidden))
             radar = -1;   // the HUD page's Area map off, or the map put among the hidden pieces
         if (radar >= 0 && kept && !all) MapArtUpdate(q[radar]);
-        if (pica_map_pass()) { if (all || radar < 0 || !kept) return 0; }      // under the HUD: the map alone
-        else if (!all && pica_map_done()) radar = -1;                          // there already
-        if (radar < 0 && !all) return 0;
+        // The AUX ammo strip (piece 3, discussion #8): the play HUD's own quads along the touch screen's top (by under 84:
+        // above the log's 80..255 and the buttons' 255..325), not its frame bar (layer 7)
+        auto ammo_piece = [&](int i) {
+            if (q[i].kind != 2 && q[i].kind != 4) return false;
+            if ((q[i].layer & 15) == 7) return false;
+            float b[4]; bounds(i, b);
+            const float cx = (b[0] + b[2]) * .5f, cy = (b[1] + b[3]) * .5f;
+            if (cy >= 84.f || b[2] - b[0] > 220.f || b[3] - b[1] > 330.f) return false;
+            return cx >= 0.f && cx <= 240.f;
+        };
+        bool ammo_on = false;
+        float ammo[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+        if (!all && P::hud_place[3].load(std::memory_order_relaxed) != kHudHidden) {
+            for (int i = 0; i < n; i++) if (ammo_piece(i)) {
+                float b[4]; bounds(i, b);
+                ammo[0] = std::min(ammo[0], b[0]); ammo[1] = std::min(ammo[1], b[1]);
+                ammo[2] = std::max(ammo[2], b[2]); ammo[3] = std::max(ammo[3], b[3]);
+            }
+            ammo_on = ammo[2] > ammo[0] && ammo[3] > ammo[1];
+        }
+        // (the button prompt badges of the AUX strip are image quads stacked on one center: the X and ZR icons; left out,
+        // the ammo icons and counts stay)
+        std::vector<char> prompt_badge(static_cast<std::size_t>(n), 0);
+        for (int i = 0; i < n; i++) {
+            if (q[i].kind != 2 || !ammo_piece(i)) continue;
+            float bi[4]; bounds(i, bi);
+            for (int j = i + 1; j < n; j++) {
+                if (q[j].kind != 2 || !ammo_piece(j)) continue;
+                float bj[4]; bounds(j, bj);
+                if (std::fabs((bi[0] + bi[2]) - (bj[0] + bj[2])) < 2.f && std::fabs((bi[1] + bi[3]) - (bj[1] + bj[3])) < 2.f)
+                    prompt_badge[static_cast<std::size_t>(i)] = prompt_badge[static_cast<std::size_t>(j)] = 1;
+            }
+        }
+        if (ammo_on) {
+            for (int c = 0; c < 4; c++) ammo_native[c].store(ammo[c], std::memory_order_relaxed);
+            ammo_seen.store(true, std::memory_order_relaxed);
+            piece_at[3].store(NowS(), std::memory_order_relaxed);
+        }
+        if (pica_map_pass()) {   // under the HUD: the map and the ammo alone
+            if (all || (!ammo_on && (radar < 0 || !kept))) return 0;
+        } else if (!all && pica_map_done()) { radar = -1; ammo_on = false; }   // there already
+        if (!all && radar < 0 && !ammo_on) return 0;
         std::vector<uint32_t> buttons;
         for (int i = 0; i < n && all; i++) {
             float b[4]; bounds(i, b);
             const float w = b[2] - b[0], h = b[3] - b[1];
             if (i != radar && q[i].button && w <= 120.f && h <= 300.f && b[0] < 209.f && b[2] > 35.f) buttons.push_back(q[i].button);
         }
-        for (int i = 0; i < n; i++) {
-            mv[i] = RfOverlayMove{};
-            mv[i].keep = i == radar || (all && q[i].button && std::find(buttons.begin(), buttons.end(), q[i].button) != buttons.end());
-            if (i == radar) { mv[i].alpha_from_color = 1; mv[i].cropped = 1; mv[i].crop[0] = 36.f; mv[i].crop[1] = 88.f; mv[i].crop[2] = 212.f; mv[i].crop[3] = 268.f; mv[i].kept = kept; }
-        }
         const float k = camera_k.load(std::memory_order_relaxed);
         if (all) {
+            for (int i = 0; i < n; i++) {
+                mv[i] = RfOverlayMove{};
+                mv[i].keep = i == radar || (q[i].button && std::find(buttons.begin(), buttons.end(), q[i].button) != buttons.end());
+                if (i == radar) { mv[i].alpha_from_color = 1; mv[i].cropped = 1; mv[i].crop[0] = 36.f; mv[i].crop[1] = 88.f; mv[i].crop[2] = 212.f; mv[i].crop[3] = 268.f; mv[i].kept = kept; }
+            }
             const float sx = .85f, sy = sx / k;
             pl->sx = sx; pl->sy = sy;
             pl->x0 = static_cast<int>(std::lround(120.f - 120.f * sx));
             pl->y0 = static_cast<int>(std::lround(kMenuMargin / k));
             menu_sx.store(sx, std::memory_order_relaxed); menu_sy.store(sy, std::memory_order_relaxed);
             menu_x0.store(static_cast<float>(pl->x0), std::memory_order_relaxed); menu_y0.store(static_cast<float>(pl->y0), std::memory_order_relaxed);
+            pl->cards = 0; pl->card_rgba[3] = 0.f;
+            return 1;
         } else {   // the radar at the view's bottom-left (2026-12-03, the user: at the top-right it sat behind the game's
                    // score counter: "place it on the bottom left of the screen instead"), 34% of its height times the
                    // HUD page's Map size (1.15 = 100%), a fortieth of it in; Map within 16:9: from where a 16:9 view's
@@ -3179,23 +3309,37 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             float a[4]; MapArt(a);
             float r[4];
             if (!HudPieceRect(2, r)) { r[1] = .96f; r[0] = r[1] - (a[3] - a[1]) * sy / 200.f; r[2] = -.95f; r[3] = r[2] + (a[2] - a[0]) * sx / 120.f; }
-            pl->sx = sx; pl->sy = sy;
-            pl->x0 = static_cast<int>(std::lround((r[2] + 1.f) * 120.f - a[0] * sx));   // its visible bottom there
-            pl->y0 = static_cast<int>(std::lround((r[1] + 1.f) * 200.f - a[3] * sy));   // its visible left (the buffer's rows run in from the view's right edge)
-            const float pad = 3.f;
-            pl->cards = 1;
-            pl->card[0][0] = pl->x0 + a[0] * sx - pad; pl->card[0][1] = pl->y0 + a[1] * sy - pad / k;
-            pl->card[0][2] = pl->x0 + a[2] * sx + pad; pl->card[0][3] = pl->y0 + a[3] * sy + pad / k;
-            if (radar >= 0) {   // (nothing of the picture past its backing)
-                const float p = pad / sx;
-                mv[radar].crop[0] = std::max(36.f, a[0] - p); mv[radar].crop[1] = std::max(88.f, a[1] - p);
-                mv[radar].crop[2] = std::min(212.f, a[2] + p); mv[radar].crop[3] = std::min(268.f, a[3] + p);
+            float ar[4]; const bool ammo_rect = ammo_on && HudPieceRect(3, ar);
+            const float as = AmmoScale(), asy = as / k;
+            for (int i = 0; i < n; i++) {
+                mv[i] = RfOverlayMove{};
+                if (radar >= 0 && i == radar) {
+                    mv[i].keep = 1; mv[i].alpha_from_color = 1; mv[i].cropped = 1; mv[i].kept = kept;
+                    mv[i].grow = sx; mv[i].grow_x = a[0]; mv[i].grow_y = a[3];
+                    mv[i].dx = (r[2] + 1.f) * 120.f - a[0];
+                    mv[i].dy = (r[1] + 1.f) * 200.f * k - a[3];
+                    const float p = 3.f / sx;   // (nothing of the picture past its backing)
+                    mv[i].crop[0] = std::max(36.f, a[0] - p); mv[i].crop[1] = std::max(88.f, a[1] - p);
+                    mv[i].crop[2] = std::min(212.f, a[2] + p); mv[i].crop[3] = std::min(268.f, a[3] + p);
+                } else if (ammo_on && ammo_rect && ammo_piece(i)) {
+                    if (prompt_badge[static_cast<std::size_t>(i)]) continue;
+                    mv[i].keep = 1;
+                    mv[i].grow = as; mv[i].grow_x = ammo[0]; mv[i].grow_y = ammo[3];
+                    mv[i].dx = (ar[2] + 1.f) * 120.f - ammo[0] * as;
+                    mv[i].dy = (ar[1] + 1.f) * 200.f * k - ammo[3];
+                }
             }
-            pl->card_rgba[0] = 0.f; pl->card_rgba[1] = .015f; pl->card_rgba[2] = .035f; pl->card_rgba[3] = .7f;
+            pl->sx = 1.f; pl->sy = 1.f / k; pl->x0 = pl->y0 = 0;
+            pl->cards = 0; pl->card_rgba[3] = 0.f;
+            if (radar >= 0 && kept) {
+                const float pad = 3.f, cx0 = (r[2] + 1.f) * 120.f, cy0 = (r[1] + 1.f) * 200.f;
+                pl->cards = 1;
+                pl->card[0][0] = cx0 - pad; pl->card[0][1] = cy0 + (a[1] - a[3]) * sy - pad / k;
+                pl->card[0][2] = cx0 + (a[2] - a[0]) * sx + pad; pl->card[0][3] = cy0 + pad / k;
+                pl->card_rgba[0] = 0.f; pl->card_rgba[1] = .015f; pl->card_rgba[2] = .035f; pl->card_rgba[3] = .7f;
+            }
             return 1;
         }
-        pl->cards = 0; pl->card_rgba[3] = 0.f;
-        return 1;
     }
     const bool file_select = list_layer >= 0;
     const float k = camera_k.load(std::memory_order_relaxed);
@@ -3812,8 +3956,8 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             if (fm[2] > fm[0]) { gm[0] = fm[0] - 4.f; gm[1] = fm[1] - 4.f; gm[2] = fm[2] + 4.f; gm[3] = fm[3] + 4.f; }   // (and the goals' marks)
             if (slot_area > 0.f) std::memcpy(gp, slot, sizeof gp);   // (its slot, the button's hint by it)
             const float W = 400.f * k, now_k = std::max(k, 1e-3f);
-            int place[3];
-            for (int i = 0; i < 3; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > kHudHidden) place[i] = i; }
+            int place[4];
+            for (int i = 0; i < 4; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > 4) place[i] = i == 3 ? 4 : i; }
             float edge = 1.f;
             if (P::hud_within_16_9.load(std::memory_order_relaxed) && kNative * k > 16.f / 9.f) edge = (16.f / 9.f) / (kNative * k);
             const bool cockpit = P::show_cockpit.load(std::memory_order_relaxed);
@@ -3823,10 +3967,10 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             // game's pieces put there (drawn just now) and those given
             auto stack = [&](int at, const float (*before)[2], int nbefore, float w, float h, float r[4]) {
                 const float side = .04f, gap = .03f;
-                float cursor = at == 2 ? -.95f : top;
+                float cursor = at == 2 || at == 4 ? -.95f : top;
                 auto put = [&](float pw, float ph, float* rr) {
-                    if (at == 1) { rr[0] = -edge + side; rr[1] = rr[0] + pw; } else { rr[1] = edge - side; rr[0] = rr[1] - pw; }
-                    if (at == 2) { rr[2] = cursor; rr[3] = cursor + ph; cursor = rr[3] + gap; } else { rr[3] = cursor; rr[2] = cursor - ph; cursor = rr[2] - gap; }
+                    if (at == 1 || at == 4) { rr[0] = -edge + side; rr[1] = rr[0] + pw; } else { rr[1] = edge - side; rr[0] = rr[1] - pw; }
+                    if (at == 2 || at == 4) { rr[2] = cursor; rr[3] = cursor + ph; cursor = rr[3] + gap; } else { rr[3] = cursor; rr[2] = cursor - ph; cursor = rr[2] - gap; }
                 };
                 float t[4];
                 for (int p = 0; p < 2; p++) {
@@ -4138,6 +4282,13 @@ extern "C" int ff_panel_touch(float wx, float wy, float ww, float wh, int* tx, i
     const float fx = (wx - px) * 320.f / pw, fy = (wy - py) * 240.f / ph;
     if (loadout) {   // the loadout (ff_anark_layout): its words tap the game's MOD and chat buttons; its block where the game has it; elsewhere nothing
         const float bx = 240.f - fy, by = 320.f - fx;   // (the touch screen's units as placed)
+        if (loadout_solo.load(std::memory_order_relaxed)) {   // (the solo loadout: the whole touch screen as the game has it)
+            float r[4]; for (int c = 0; c < 4; c++) r[c] = loadout_reg[2][c].load(std::memory_order_relaxed);
+            const int t0 = loadout_tap[2][0].load(std::memory_order_relaxed), t1 = loadout_tap[2][1].load(std::memory_order_relaxed);
+            if (r[2] > r[0] && t0 >= 0 && bx >= r[0] - 3.f && bx <= r[2] + 3.f && by >= r[1] - 3.f && by <= r[3] + 3.f) { *tx = t0; *ty = t1; return 1; }
+            if (bx >= 0.f && bx <= 240.f && by >= 0.f && by <= 320.f) { *tx = std::clamp(static_cast<int>(fx), 0, 319); *ty = std::clamp(static_cast<int>(fy), 0, 239); return 1; }
+            *tx = *ty = -1; return 1;
+        }
         for (int line = 0; line < 3; line++) {
             float r[4]; for (int c = 0; c < 4; c++) r[c] = loadout_reg[line][c].load(std::memory_order_relaxed);
             const int t0 = loadout_tap[line][0].load(std::memory_order_relaxed), t1 = loadout_tap[line][1].load(std::memory_order_relaxed);
@@ -4241,6 +4392,7 @@ extern "C" void ff_hud_piece_drawn(int piece) {
     if (piece >= 0 && piece <= 1) piece_at[piece].store(NowS(), std::memory_order_relaxed);
 }
 float MapScale() { return 240.f * .34f * std::clamp(P::minimap_size.load(std::memory_order_relaxed) / 1.15f, .6f, 1.5f) / 176.f; }
+float AmmoScale() { return 240.f * .34f / 176.f; }   // the AUX ammo strip: as dense as the map at its default size
 // The map's visible part (2026-12-11, the user: "the map box is too big. it should fit snuggly ... you gave it a giant
 // box"): the radar's crop (touch screen buffer 36..212 up, 88..268 in) held the whole picture, mostly clear around the
 // rooms. The picture's texels that show (pica_map_box: read back from the GPU now and then, red plus blue as its alpha)
@@ -4292,6 +4444,13 @@ void PieceSize(int piece, float& across, float& down) {
         down = piece_native[piece][3].load(std::memory_order_relaxed) - piece_native[piece][2].load(std::memory_order_relaxed);
         return;
     }
+    if (piece == 3) {
+        if (!ammo_seen.load(std::memory_order_relaxed)) return;
+        float b[4]; for (int c = 0; c < 4; c++) b[c] = ammo_native[c].load(std::memory_order_relaxed);
+        const float sx = AmmoScale(), sy = sx / std::max(k, 1e-3f);
+        across = (b[3] - b[1]) * sy / 200.f; down = (b[2] - b[0]) * sx / 120.f;
+        return;
+    }
     if (!P::show_minimap.load(std::memory_order_relaxed)) return;
     const float sx = MapScale(), sy = sx / std::max(k, 1e-3f);
     float a[4]; MapArt(a);   // (its visible part)
@@ -4299,8 +4458,9 @@ void PieceSize(int piece, float& across, float& down) {
 }
 // where a piece goes: its rectangle (across a0..a1, down d0..d1)
 bool HudPieceRect(int piece, float r[4]) {
-    int place[3];
-    for (int i = 0; i < 3; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > kHudHidden) place[i] = i; }
+    if (piece < 0 || piece > 3) return false;
+    int place[4];
+    for (int i = 0; i < 4; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > 4) place[i] = i == 3 ? 4 : i; }
     if (place[piece] == kHudHidden) return false;   // (not shown)
     const float k = camera_k.load(std::memory_order_relaxed);
     float edge = 1.f;
@@ -4308,13 +4468,13 @@ bool HudPieceRect(int piece, float r[4]) {
     const float side = .04f, gap = .03f;
     const float top = P::show_cockpit.load(std::memory_order_relaxed) ? .80f : .95f, bottom = -.95f;
     const int at = place[piece];
-    float cursor = at == 2 ? bottom : top;
-    for (int i = 0; i < 3; i++) {
+    float cursor = at == 2 || at == 4 ? bottom : top;
+    for (int i = 0; i < 4; i++) {
         if (place[i] != at) continue;
         float w, h; PieceSize(i, w, h);
         if (w <= 0.f || h <= 0.f) { if (i == piece) return false; continue; }
-        if (at == 1) { r[0] = -edge + side; r[1] = r[0] + w; } else { r[1] = edge - side; r[0] = r[1] - w; }
-        if (at == 2) { r[2] = cursor; r[3] = cursor + h; cursor = r[3] + gap; } else { r[3] = cursor; r[2] = cursor - h; cursor = r[2] - gap; }
+        if (at == 1 || at == 4) { r[0] = -edge + side; r[1] = r[0] + w; } else { r[1] = edge - side; r[0] = r[1] - w; }
+        if (at == 2 || at == 4) { r[2] = cursor; r[3] = cursor + h; cursor = r[3] + gap; } else { r[3] = cursor; r[2] = cursor - h; cursor = r[2] - gap; }
         if (i == piece) return true;
     }
     return false;
@@ -4351,8 +4511,8 @@ extern "C" int ff_hud_piece_shift(int piece, float* dy, float* dx) {
     const int at = P::hud_place[piece].load(std::memory_order_relaxed);
     const float a0 = piece_native[piece][0].load(std::memory_order_relaxed) * squeeze, a1 = piece_native[piece][1].load(std::memory_order_relaxed) * squeeze;
     const float d0 = piece_native[piece][2].load(std::memory_order_relaxed), d1 = piece_native[piece][3].load(std::memory_order_relaxed);
-    *dy = at == 1 ? r[0] - a0 : r[1] - a1;
-    *dx = at == 2 ? r[2] - d0 : r[3] - d1;
+    *dy = at == 1 || at == 4 ? r[0] - a0 : r[1] - a1;
+    *dx = at == 2 || at == 4 ? r[2] - d0 : r[3] - d1;
     return 1;
 }
 

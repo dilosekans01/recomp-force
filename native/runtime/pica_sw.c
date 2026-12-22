@@ -2,7 +2,8 @@
  * alpha/depth test -> blend -> tiled framebuffer in guest memory. Reference implementation; a Vulkan renderer can
  * replace it later. Register numbers are PICA200 register indices (word offsets).
  * Fragment lighting follows the DMP model (per-light LUT lookups, normal from the interpolated quaternion, optional
- * normal map), fog (mode 5) and stencil (D24S8). Not yet: shadows, gas, procedural texture, geometry shader, logic ops. */
+ * normal map), fog (mode 5) and stencil (D24S8), and the geometry shader stage's fixed primitives (the snow's particles).
+ * Not yet: shadows, gas, procedural texture, logic ops. */
 #include "pica_int.h"
 #include <math.h>
 #include <stdio.h>
@@ -25,6 +26,13 @@ static uint32_t prog_ptr, swz_ptr;
 V4 pica_vs_cf[96];                      /* float uniforms */
 #define cf pica_vs_cf
 static uint32_t uni_idx, uni_buf[4], uni_n;
+/* geometry shader (0x280-0x2AD; the snow's fixed-primitive particles): its own program, swizzle patterns and uniforms */
+uint32_t pica_gs_prog[4096 + 128];
+#define gprog pica_gs_prog
+#define gswz (pica_gs_prog + 4096)
+static uint32_t gprog_ptr, gswz_ptr, gs_bool, gs_uni_idx, gs_uni_buf[4], gs_uni_n;
+V4 pica_gs_cf[96];
+#define gcf pica_gs_cf
 static V4 fixed_attr[16];
 static uint32_t fixed_idx, fixed_buf[3], fixed_n;
 /* immediate mode (0x232 = 0xF): vertices written through the attribute port, drawn as one non-indexed batch when the GPU
@@ -72,6 +80,20 @@ void pica_sw_write(uint32_t id, uint32_t v) {
             if (uni_n == 4) { if (uni_idx < 96) cf[uni_idx] = (V4){ f32u(uni_buf[3]), f32u(uni_buf[2]), f32u(uni_buf[1]), f32u(uni_buf[0]) }; uni_idx++; uni_n = 0; }
         } else if (uni_n == 3) { if (uni_idx < 96) cf[uni_idx] = unpack_f24x4(uni_buf); uni_idx++; uni_n = 0; }
         break;
+    case 0x280: gs_bool = v & 0xffff; break;
+    case 0x290: gs_uni_idx = v & 0xff; gs_uni_n = 0; break;
+    case 0x291: case 0x292: case 0x293: case 0x294: case 0x295: case 0x296: case 0x297: case 0x298:
+        gs_uni_buf[gs_uni_n++] = v;
+        if (R(0x290) >> 31) {   /* f32 mode: w, z, y, x */
+            if (gs_uni_n == 4) { if (gs_uni_idx < 96) gcf[gs_uni_idx] = (V4){ f32u(gs_uni_buf[3]), f32u(gs_uni_buf[2]), f32u(gs_uni_buf[1]), f32u(gs_uni_buf[0]) }; gs_uni_idx++; gs_uni_n = 0; }
+        } else if (gs_uni_n == 3) { if (gs_uni_idx < 96) gcf[gs_uni_idx] = unpack_f24x4(gs_uni_buf); gs_uni_idx++; gs_uni_n = 0; }
+        break;
+    case 0x29B: gprog_ptr = v & 0xfff; break;
+    case 0x29C: case 0x29D: case 0x29E: case 0x29F: case 0x2A0: case 0x2A1: case 0x2A2: case 0x2A3:
+        gprog[gprog_ptr++ & 4095] = v; break;
+    case 0x2A5: gswz_ptr = v & 0x7f; break;
+    case 0x2A6: case 0x2A7: case 0x2A8: case 0x2A9: case 0x2AA: case 0x2AB: case 0x2AC: case 0x2AD:
+        gswz[gswz_ptr++ & 127] = v; break;
     case 0x2CB: prog_ptr = v & 0xfff; break;
     case 0x2CC: case 0x2CD: case 0x2CE: case 0x2CF: case 0x2D0: case 0x2D1: case 0x2D2: case 0x2D3:
         prog[prog_ptr++ & 4095] = v; pica_vs_version++; break;
@@ -726,6 +748,17 @@ static void vb_check(const uint32_t *index, const uint32_t *slot, uint32_t n, co
 }
 #endif
 
+/* a Vtx from the output map's 24 semantic slots (semantic number -> component) */
+static Vtx vtx_from_sem(const float sem[24]) {
+    Vtx v;
+    v.pos = (V4){ sem[0], sem[1], sem[2], sem[3] };
+    v.col = (V4){ fminf(fabsf(sem[8]), 1), fminf(fabsf(sem[9]), 1), fminf(fabsf(sem[10]), 1), fminf(fabsf(sem[11]), 1) };
+    v.uv[0][0] = sem[12]; v.uv[0][1] = sem[13]; v.uv[1][0] = sem[14]; v.uv[1][1] = sem[15];
+    v.uv[2][0] = sem[22]; v.uv[2][1] = sem[23]; v.tw = sem[16];
+    v.quat = (V4){ sem[4], sem[5], sem[6], sem[7] };
+    v.view[0] = sem[18]; v.view[1] = sem[19]; v.view[2] = sem[20];
+    return v;
+}
 static Vtx shade_vertex(uint32_t index) {
     VS s; memset(&s, 0, sizeof s);
 #ifdef __aarch64__
@@ -743,9 +776,7 @@ static Vtx shade_vertex(uint32_t index) {
         for (int c = 0; c < 4; c++) { uint32_t se = (m >> (8 * c)) & 0x1f; if (se < 24) sem[se] = comp(s.out[i], c); }
         o++;
     }
-    Vtx v;
-    v.pos = (V4){ sem[0], sem[1], sem[2], sem[3] };
-    static int nd; if (nd < 2 && v.pos.x != v.pos.x && getenv("PWR_SW_SAMPLE")) {
+    static int nd; if (nd < 2 && sem[0] != sem[0] && getenv("PWR_SW_SAMPLE")) {
         nd++;
         fprintf(stderr, "sw: NaN vertex idx=%u entry=%x nattr=%u perm=%08x:%08x fmt=%08x:%08x base=%08x\n", index, R(0x2BA) & 0xffff, (R(0x202) >> 28) + 1, R(0x2BB), R(0x2BC), R(0x201), R(0x202), R(0x200));
         for (int i = 0; i < 8; i++) fprintf(stderr, "    v%d=(%g %g %g %g) r%d=(%g %g %g %g)\n", i, s.in[i].x, s.in[i].y, s.in[i].z, s.in[i].w, i, s.r[i].x, s.r[i].y, s.r[i].z, s.r[i].w);
@@ -753,12 +784,7 @@ static Vtx shade_vertex(uint32_t index) {
         for (int l = 0; l < 3; l++) fprintf(stderr, "    loader%d off=%08x comps=%08x hi=%08x\n", l, R(0x203 + 3 * l), R(0x204 + 3 * l), R(0x205 + 3 * l));
         fprintf(stderr, "    uniform mode reg 0x2C0=%08x\n", R(0x2C0));
     }
-    v.col = (V4){ fminf(fabsf(sem[8]), 1), fminf(fabsf(sem[9]), 1), fminf(fabsf(sem[10]), 1), fminf(fabsf(sem[11]), 1) };
-    v.uv[0][0] = sem[12]; v.uv[0][1] = sem[13]; v.uv[1][0] = sem[14]; v.uv[1][1] = sem[15];
-    v.uv[2][0] = sem[22]; v.uv[2][1] = sem[23]; v.tw = sem[16];
-    v.quat = (V4){ sem[4], sem[5], sem[6], sem[7] };
-    v.view[0] = sem[18]; v.view[1] = sem[19]; v.view[2] = sem[20];
-    return v;
+    return vtx_from_sem(sem);
 }
 
 /* ---------------- textures ---------------- */
@@ -1426,6 +1452,226 @@ static void pool_run(JobFn job) {
     pthread_mutex_unlock(&PM);
 }
 
+/* ---------------- geometry shader ----------------
+   The PICA200's geometry shader stage (registers 0x280-0x2AD), used by Federation Force for its snow particles in the
+   fixed-primitive (particle system) mode: each invocation takes the vertex shader's outputs of a fixed number of
+   vertices (GPUREG_GSH_MISC0 0x252: mode 2, vertices, stride, start index) from its float uniforms c[start..] on, runs
+   its program (EMIT / SETEMIT: vertex slot 0-2, emit primitive, winding; two output register banks) and emits
+   triangles, whose output registers go through the same output map (0x04F-0x056) as the vertex shader's. Run on the
+   CPU; the emitted triangles go to the renderer as CPU-shaded vertices (pica_vk_draw / the software rasterizer). */
+typedef struct {
+    V4 in[16], tmp[16], out[2][16], buf[4][16];
+    int bank, a0x, a0y, aL, cx, cy;
+    uint32_t bool_u, int_u[4];
+    const V4 *cf;
+    int vertex_id, prim_emit, winding;
+} GSUnit;
+static GSUnit gsu;
+
+static V4 gs_src(GSUnit *g, uint32_t idx, uint32_t sel, int neg, int rel) {
+    V4 v;
+    if (idx < 0x10) v = g->in[idx];
+    else if (idx < 0x20) v = g->tmp[idx - 0x10];
+    else {
+        int ci = (int)idx - 0x20 + (rel == 1 ? g->a0x : rel == 2 ? g->a0y : rel == 3 ? g->aL : 0);
+        v = (ci >= 0 && ci < 96) ? g->cf[ci] : (V4){ 1, 1, 1, 1 };
+    }
+    V4 o = { comp(v, (sel >> 6) & 3), comp(v, (sel >> 4) & 3), comp(v, (sel >> 2) & 3), comp(v, sel & 3) };
+    if (neg) { o.x = -o.x; o.y = -o.y; o.z = -o.z; o.w = -o.w; }
+    return o;
+}
+static void gs_dst(GSUnit *g, uint32_t d, uint32_t mask, V4 v) {
+    V4 *t = d < 0x10 ? &g->out[g->bank][d] : &g->tmp[(d - 0x10) & 15];
+    if (mask & 8) t->x = v.x;
+    if (mask & 4) t->y = v.y;
+    if (mask & 2) t->z = v.z;
+    if (mask & 1) t->w = v.w;
+}
+static int gs_cond(GSUnit *g, uint32_t ins) {
+    const int refx = (ins >> 25) & 1, refy = (ins >> 24) & 1, op = (ins >> 22) & 3;
+    const int x = g->cx == refx, y = g->cy == refy;
+    return op == 0 ? (x || y) : op == 1 ? (x && y) : op == 2 ? x : y;
+}
+#define GS_MAX_VERTS 65536
+static Vtx *gs_verts; static size_t gs_nverts, gs_cap; static int gs_full;
+/* an emitted vertex: the geometry shader's enabled output registers (0x28D, in output order) through the output map */
+static void gs_emit_vertex(GSUnit *g, const V4 *attrs) {
+    if (gs_nverts >= GS_MAX_VERTS) {
+        if (!gs_full) { gs_full = 1; fprintf(stderr, "pica: geometry shader: more than %d emitted vertices in a draw, the rest left out\n", GS_MAX_VERTS); }
+        return;
+    }
+    if (gs_nverts == gs_cap) {
+        size_t cap = gs_cap ? gs_cap * 2 : 1024; Vtx *p = realloc(gs_verts, cap * sizeof *p);
+        if (!p) { gs_full = 1; return; }
+        gs_verts = p; gs_cap = cap;
+    }
+    float sem[24]; for (int i = 0; i < 24; i++) sem[i] = 0.f;
+    sem[3] = 1.f; sem[11] = 1.f;
+    const int nout = (int)(R(0x04F) & 7);
+    for (int o = 0; o < nout; o++) {
+        const uint32_t m = R(0x050 + o);
+        for (int c = 0; c < 4; c++) { const uint32_t se = (m >> (8 * c)) & 0x1f; if (se < 24) sem[se] = comp(attrs[o], c); }
+    }
+    gs_verts[gs_nverts++] = vtx_from_sem(sem);
+}
+/* EMIT: the current output bank's enabled registers (0x28D mask) go to output slot emit.vertex_id; the bank switches;
+   with prim_emit the three slots are a triangle (winding swaps its first two vertices, as the hardware's assembler) */
+static void gs_emit(GSUnit *g) {
+    const uint32_t mask = R(0x28D);
+    int n = 0;
+    for (int i = 0; i < 16 && n < 16; i++) if ((mask >> i) & 1) g->buf[g->vertex_id & 3][n++] = g->out[g->bank][i];
+    g->bank ^= 1;
+    if (g->prim_emit) {
+        gs_emit_vertex(g, g->buf[g->winding ? 1 : 0]);
+        gs_emit_vertex(g, g->buf[g->winding ? 0 : 1]);
+        gs_emit_vertex(g, g->buf[2]);
+    }
+}
+/* the geometry shader program at pc (mirrors vs_run; ends of ranges as there) */
+static int gs_run(GSUnit *g, uint32_t pc, uint32_t end, int depth) {
+    if (depth > 8) return 1;
+    while (pc < end && pc < 4096) {
+        const uint32_t ins = gprog[pc], op = ins >> 26;
+        if (op < 0x20 || op >= 0x2e) {
+            if (op >= 0x30) {   /* MAD / MADI */
+                const uint32_t d = gswz[ins & 0x1f], dest = (ins >> 24) & 0x1f, rel = (ins >> 22) & 3;
+                const int madi = op < 0x38;
+                const uint32_t s1 = (ins >> 17) & 0x1f, s2 = madi ? (ins >> 12) & 0x1f : (ins >> 10) & 0x7f, s3 = madi ? (ins >> 5) & 0x7f : (ins >> 5) & 0x1f;
+                const V4 a = gs_src(g, s1, (d >> 5) & 0xff, (d >> 4) & 1, 0);
+                const V4 b = gs_src(g, s2, (d >> 14) & 0xff, (d >> 13) & 1, madi ? 0 : (int)rel);
+                const V4 c = gs_src(g, s3, (d >> 23) & 0xff, (d >> 22) & 1, madi ? (int)rel : 0);
+                const V4 r = { pmul(a.x, b.x) + c.x, pmul(a.y, b.y) + c.y, pmul(a.z, b.z) + c.z, pmul(a.w, b.w) + c.w };
+                gs_dst(g, dest, d & 0xf, r); pc++; continue;
+            }
+            const uint32_t d = gswz[ins & 0x7f], dest = (ins >> 21) & 0x1f, rel = (ins >> 19) & 3;
+            const int inv = op >= 0x18 && op <= 0x1b;
+            const uint32_t s1 = inv ? (ins >> 14) & 0x1f : (ins >> 12) & 0x7f, s2 = inv ? (ins >> 7) & 0x7f : (ins >> 7) & 0x1f;
+            const V4 a = gs_src(g, s1, (d >> 5) & 0xff, (d >> 4) & 1, inv ? 0 : (int)rel);
+            const V4 b = gs_src(g, s2, (d >> 14) & 0xff, (d >> 13) & 1, inv ? (int)rel : 0);
+            V4 r = a; float t;
+            switch (op) {
+            case 0x00: r = (V4){ a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w }; break;
+            case 0x01: t = pmul(a.x, b.x) + pmul(a.y, b.y) + pmul(a.z, b.z); r = (V4){ t, t, t, t }; break;
+            case 0x02: t = pmul(a.x, b.x) + pmul(a.y, b.y) + pmul(a.z, b.z) + pmul(a.w, b.w); r = (V4){ t, t, t, t }; break;
+            case 0x03: case 0x18: t = pmul(a.x, b.x) + pmul(a.y, b.y) + pmul(a.z, b.z) + b.w; r = (V4){ t, t, t, t }; break;
+            case 0x04: case 0x19: r = (V4){ 1, pmul(a.y, b.y), a.z, b.w }; break;
+            case 0x05: t = exp2f(a.x); r = (V4){ t, t, t, t }; break;
+            case 0x06: t = log2f(a.x); r = (V4){ t, t, t, t }; break;
+            case 0x07: { /* LITP */
+                float x = fmaxf(a.x, 0), y = fmaxf(a.y, 0), w = fminf(fmaxf(a.w, -127.9961f), 127.9961f);
+                r = (V4){ x, y, a.z, w }; g->cx = a.x >= 0; g->cy = a.y >= 0; break; }
+            case 0x08: r = (V4){ pmul(a.x, b.x), pmul(a.y, b.y), pmul(a.z, b.z), pmul(a.w, b.w) }; break;
+            case 0x09: case 0x1a: r = (V4){ a.x >= b.x, a.y >= b.y, a.z >= b.z, a.w >= b.w }; break;
+            case 0x0a: case 0x1b: r = (V4){ a.x < b.x, a.y < b.y, a.z < b.z, a.w < b.w }; break;
+            case 0x0b: r = (V4){ floorf(a.x), floorf(a.y), floorf(a.z), floorf(a.w) }; break;
+            case 0x0c: r = (V4){ a.x > b.x ? a.x : b.x, a.y > b.y ? a.y : b.y, a.z > b.z ? a.z : b.z, a.w > b.w ? a.w : b.w }; break;
+            case 0x0d: r = (V4){ a.x < b.x ? a.x : b.x, a.y < b.y ? a.y : b.y, a.z < b.z ? a.z : b.z, a.w < b.w ? a.w : b.w }; break;
+            case 0x0e: t = 1.0f / a.x; r = (V4){ t, t, t, t }; break;
+            case 0x0f: t = 1.0f / sqrtf(a.x); r = (V4){ t, t, t, t }; break;
+            case 0x12: if (d & 8) g->a0x = (int)a.x; if (d & 4) g->a0y = (int)a.y; pc++; continue;
+            case 0x13: break;
+            case 0x2e: case 0x2f: g->cx = cmp_op(a.x, b.x, (ins >> 24) & 7); g->cy = cmp_op(a.y, b.y, (ins >> 21) & 7); pc++; continue;
+            default: pc++; continue;
+            }
+            gs_dst(g, dest, d & 0xf, r); pc++; continue;
+        }
+        const uint32_t dst = (ins >> 10) & 0xfff, num = ins & 0xff;
+        switch (op) {
+        case 0x21: pc++; break;                                    /* NOP */
+        case 0x22: return 1;                                       /* END */
+        case 0x20: return 2;                                       /* BREAK */
+        case 0x23: if (gs_cond(g, ins)) return 2; pc++; break;      /* BREAKC */
+        case 0x24: case 0x25: case 0x26: {                         /* CALL / CALLC / CALLU */
+            const int take = op == 0x24 ? 1 : op == 0x25 ? gs_cond(g, ins) : (int)((g->bool_u >> ((ins >> 22) & 15)) & 1);
+            if (take && gs_run(g, dst, dst + num, depth + 1) == 1) return 1;
+            pc++; break; }
+        case 0x27: case 0x28: {                                    /* IFU / IFC */
+            const int c = op == 0x27 ? (int)((g->bool_u >> ((ins >> 22) & 15)) & 1) : gs_cond(g, ins);
+            const int r = c ? gs_run(g, pc + 1, dst, depth + 1) : gs_run(g, dst, dst + num, depth + 1);
+            if (r) return r;
+            pc = dst + num; break; }
+        case 0x29: {                                               /* LOOP */
+            const uint32_t iu = g->int_u[(ins >> 22) & 3];
+            const int count = (int)(iu & 0xff), step = (int8_t)(iu >> 16);
+            g->aL = (int)((iu >> 8) & 0xff);
+            for (int i = 0; i <= count; i++) {
+                const int r = gs_run(g, pc + 1, dst + 1, depth + 1);
+                if (r == 1) return 1;
+                if (r == 2) break;
+                g->aL += step;
+            }
+            pc = dst + 1; break; }
+        case 0x2a: gs_emit(g); pc++; break;                        /* EMIT */
+        case 0x2b:                                                /* SETEMIT */
+            g->winding = (int)((ins >> 22) & 1); g->prim_emit = (int)((ins >> 23) & 1); g->vertex_id = (int)((ins >> 24) & 3);
+            pc++; break;
+        case 0x2c: if (gs_cond(g, ins)) pc = dst; else pc++; break; /* JMPC */
+        case 0x2d: {                                              /* JMPU */
+            const int b = (int)((g->bool_u >> ((ins >> 22) & 15)) & 1);
+            if (b != (int)(num & 1)) pc = dst; else pc++;
+            break; }
+        default: pc++; break;
+        }
+    }
+    return 0;
+}
+/* the vertex shader's outputs for the geometry shader: its enabled output registers (0x2BD, in output order), nout each */
+static void vs_raw_outputs(uint32_t index, V4 *out, int nout) {
+    VS s; memset(&s, 0, sizeof s);
+#ifdef __aarch64__
+    if (!__atomic_load_n(&vs_tables, __ATOMIC_ACQUIRE)) vs_make_tables();
+#endif
+    load_vertex(index, &s);
+    vs_run(&s, R(0x2BA) & 0xffff, 4096, 0);
+    int o = 0;
+    for (int i = 0; i < 16 && o < nout; i++) if ((R(0x2BD) >> i) & 1) out[o++] = s.out[i];
+    for (; o < nout; o++) out[o] = (V4){ 0, 0, 0, 0 };
+}
+static void job_raster(int id, int n);
+/* a geometry-shader draw in fixed-primitive mode (the particle system): 1 when handled here */
+static int gs_fixed_draw(uint32_t n, const uint32_t *idx, int indexed, uint32_t first) {
+    const uint32_t gc = R(0x252);
+    if ((gc & 0xff) != 2) return 0;   /* point / variable primitives: not here */
+    const uint32_t fvn = ((gc >> 8) & 0xf) + 1;       /* vertices per invocation */
+    const int stride = (int)((gc >> 12) & 0xf) + 1;   /* vertex shader outputs per vertex (== c[] each one takes) */
+    const uint32_t start = (gc >> 16) & 0xff;         /* first of the invocation's float uniforms */
+    int nout = stride > 16 ? 16 : stride < 1 ? 1 : stride;
+    const uint32_t entry = R(0x28A) & 0xffff;
+    const uint32_t groups = n / fvn;                  /* a draw's vertices come in whole invocations */
+    gs_nverts = 0; gs_full = 0;
+    V4 raw[16][16], cfw[96];
+    for (uint32_t gi = 0; gi < groups; gi++) {
+        for (uint32_t i = 0; i < fvn; i++) {
+            const uint32_t pos = gi * fvn + i;
+            vs_raw_outputs(indexed ? idx[pos] : first + pos, raw[i], nout);
+        }
+        memcpy(cfw, gcf, sizeof cfw);
+        for (uint32_t i = 0; i < fvn; i++)
+            for (int a = 0; a < nout; a++) {
+                const uint32_t ci = start + i * (uint32_t)nout + (uint32_t)a;
+                if (ci < 96) cfw[ci] = raw[i][a];
+            }
+        gsu.cf = cfw;
+        gsu.bool_u = gs_bool & 0xffff;   /* b15: set after every invocation (below), so the first one sees the upload */
+        for (int i = 0; i < 4; i++) gsu.int_u[i] = R(0x281 + i);
+        gs_run(&gsu, entry, 4096, 0);
+        gs_bool = (gsu.bool_u & 0x7fff) | 0x8000;
+    }
+    if (gs_nverts < 3) return 1;
+    const size_t nv = gs_nverts - gs_nverts % 3;
+    { static int told; if (!told) { told = 1; fprintf(stderr, "pica: geometry shader: fixed primitives (%u vertices per invocation, %d outputs, entry %03x, output mask %x), %u invocations -> %zu triangles\n", fvn, nout, entry, R(0x28D) & 0xffff, groups, nv / 3); } }
+    if (pica_vk_enabled()) {
+        static uint32_t ident[GS_MAX_VERTS];
+        if (!ident[GS_MAX_VERTS - 1]) for (uint32_t i = 0; i < GS_MAX_VERTS; i++) ident[i] = i;
+        pica_vk_draw(gs_verts, ident, ident, (uint32_t)nv, ident, (uint32_t)nv, 0);
+        return 1;
+    }
+    ntris = 0;
+    for (size_t i = 0; i + 2 < nv; i += 3) triangle(&gs_verts[i], &gs_verts[i + 1], &gs_verts[i + 2]);
+    if (ntris) pool_run(job_raster);
+    return 1;
+}
+
 /* ---------------- draw ---------------- */
 /* vertex cache: slot = index (indexed draws) or position in the draw (arrays); each slot is shaded once per draw */
 static Vtx vcache[65536];
@@ -1818,7 +2064,7 @@ static void draw_debug(uint32_t n, int topo, const uint32_t *idx, int shaded) {
     }
 }
 
-unsigned long long g_gs_draws;   /* draws with the geometry shader stage enabled (not implemented) */
+unsigned long long g_gs_draws;   /* geometry-shader draws left out (modes other than fixed primitives: not implemented) */
 /* pica.c (Federation Force's menus on the top screen): each touch-screen draw shaded on the CPU while its frame is kept,
    for its bounds in the color buffer's pixels (x0, y0, x1, y1; x across the screen's height, y along its width) */
 int pica_force_cpu_shade;
@@ -1865,7 +2111,6 @@ void pica_sw_draw(int indexed) {
             }
         }
     }
-    if (R(0x229) & 3) { g_gs_draws++; static int once; if (!once && getenv("PWR_VK_TRACE")) { once = 1; fprintf(stderr, "sw: geometry-shader draw: 0x229=%08x topo=%u n=%u\n", R(0x229), (R(0x25E) >> 8) & 3, R(0x228)); } }
     fb_w = R(0x11E) & 0x7ff; fb_h = ((R(0x11E) >> 12) & 0x3ff) + 1;
     cbuf = pa_to_va((R(0x11D) & 0x0fffffff) << 3); dbuf = pa_to_va((R(0x11C) & 0x0fffffff) << 3);
     cfmt = (int)((R(0x117) >> 16) & 7); dfmt = (int)(R(0x116) & 3);
@@ -1888,6 +2133,11 @@ void pica_sw_draw(int indexed) {
         if (vstamp[slot] != draw_stamp) { vstamp[slot] = draw_stamp; vlist_index[nvlist] = v; vlist_slot[nvlist++] = slot; }
     }
     pica_last_box_ok = 0;
+    if (R(0x229) & 3) {   /* the geometry shader: fixed-primitive particles (the snow) run here, on the CPU */
+        if (gs_fixed_draw(n, idx, indexed, first)) return;
+        g_gs_draws++;
+        static int once; if (!once && getenv("PWR_VK_TRACE")) { once = 1; fprintf(stderr, "sw: geometry-shader draw left out: 0x229=%08x mode=%u topo=%u n=%u\n", R(0x229), R(0x252) & 0xff, topo, n); }
+    }
     if (pica_vk_enabled() && pica_vk_gpu_vs() && pica_vk_vs_ready() && !pica_top_ui() && !pica_force_cpu_shade) { draw_debug(n, topo, idx, 0); pica_vk_draw(NULL, vlist_index, vlist_slot, nvlist, idx, n, topo); return; }
 #ifdef __aarch64__
     vb_draw();
@@ -1951,6 +2201,9 @@ void pica_state_save(SBuf *b) {
     sb_put(b, pica_vs_cf, sizeof pica_vs_cf); sb_u32(b, uni_idx); sb_put(b, uni_buf, sizeof uni_buf); sb_u32(b, uni_n);
     sb_put(b, fixed_attr, sizeof fixed_attr); sb_u32(b, fixed_idx); sb_put(b, fixed_buf, sizeof fixed_buf); sb_u32(b, fixed_n);
     sb_put(b, light_lut, sizeof light_lut); sb_put(b, fog_lut, sizeof fog_lut); sb_u32(b, lut_idx); sb_u32(b, lut_type); sb_u32(b, fog_idx);
+    /* (geometry shader: newer than the rest: an older state has none here and the game uploads it again) */
+    sb_put(b, pica_gs_prog, sizeof pica_gs_prog); sb_u32(b, gprog_ptr); sb_u32(b, gswz_ptr);
+    sb_put(b, pica_gs_cf, sizeof pica_gs_cf); sb_u32(b, gs_bool); sb_u32(b, gs_uni_idx); sb_put(b, gs_uni_buf, sizeof gs_uni_buf); sb_u32(b, gs_uni_n);
 }
 void pica_state_load(SRd *r) {
     sr_get(r, pica_regs, sizeof(uint32_t) * 0x300);
@@ -1958,6 +2211,8 @@ void pica_state_load(SRd *r) {
     sr_get(r, pica_vs_cf, sizeof pica_vs_cf); uni_idx = sr_u32(r); sr_get(r, uni_buf, sizeof uni_buf); uni_n = sr_u32(r);
     sr_get(r, fixed_attr, sizeof fixed_attr); fixed_idx = sr_u32(r); sr_get(r, fixed_buf, sizeof fixed_buf); fixed_n = sr_u32(r);
     sr_get(r, light_lut, sizeof light_lut); sr_get(r, fog_lut, sizeof fog_lut); lut_idx = sr_u32(r); lut_type = sr_u32(r); fog_idx = sr_u32(r);
+    sr_get(r, pica_gs_prog, sizeof pica_gs_prog); gprog_ptr = sr_u32(r); gswz_ptr = sr_u32(r);
+    sr_get(r, pica_gs_cf, sizeof pica_gs_cf); gs_bool = sr_u32(r); gs_uni_idx = sr_u32(r); sr_get(r, gs_uni_buf, sizeof gs_uni_buf); gs_uni_n = sr_u32(r);
     imm_n = 0;
     pica_vs_version++; light_lut_version++;   /* uploaded again, and the vertex shaders looked up again */
 }

@@ -179,7 +179,7 @@ static VkDeviceSize ring_alloc(Ring *r, VkDeviceSize n, VkDeviceSize align) {
 static Ring vbuf, ibuf, ubuf, lbuf, upbuf, dlbuf, abuf, pbuf;   /* abuf: vertex attributes, pbuf: shader programs */
 static Ring *const set_ring_ptr[8] = { &vbuf, &ibuf, &ubuf, &lbuf, &upbuf, &dlbuf, &abuf, &pbuf };
 
-typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; } Img;
+typedef struct { VkImage img; VkDeviceMemory mem; VkImageView view; VkDeviceSize bytes; } Img;
 static int img_create_mip(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFormat fmt, VkImageUsageFlags usage, VkImageAspectFlags aspect) {
     VkImageCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = fmt,
         .extent = { w, h, 1 }, .mipLevels = levels, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -189,6 +189,7 @@ static int img_create_mip(Img *im, uint32_t w, uint32_t h, uint32_t levels, VkFo
     VkMemoryAllocateInfo ai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
         .memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
     if (vkAllocateMemory(dev, &ai, NULL, &im->mem) || vkBindImageMemory(dev, im->img, im->mem, 0)) return -1;
+    im->bytes = mr.size;
     im->view = VK_NULL_HANDLE;   /* copies and blits only (the 1x read-back images): no view (it needs a view usage) */
     if (!(usage & (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT))) return 0;
     VkImageViewCreateInfo vi = { .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = im->img, .viewType = VK_IMAGE_VIEW_TYPE_2D,
@@ -218,6 +219,7 @@ static unsigned set_uses[NSETS];   /* times each set became current (a read-back
 static void img_destroy(Img *im) {
     if (g_vk_rp) vk_rp_forget(im->view);   /* the Vulkan 1.1 mode's framebuffers made with it */
     vkDestroyImageView(dev, im->view, NULL); vkDestroyImage(dev, im->img, NULL); vkFreeMemory(dev, im->mem, NULL);
+    im->bytes = 0;
 }
 static void sets_idle(void);
 static void img_retire(Img *im) {
@@ -770,12 +772,40 @@ static void set_next(void) {
 /* ---------------- textures ---------------- */
 typedef struct { uint32_t addr, w, h; int fmt, levels; Img im; uint64_t hash; uint32_t checked_list, used_batch, last_batch;
                  uint64_t rep_key; Img rep; int rep_extra; int find_pending; unsigned dump_gen;
-                 int glyph_sheet; unsigned glyph_ver; } Tex;   /* glyph_sheet: one of the game's face-button icon sheets (rf/glyphs.cpp) */   /* rep: a texture pack's replacement (rf/textures.cpp), rep_extra
+                 int glyph_sheet; unsigned glyph_ver; VkDeviceSize bytes; } Tex;   /* glyph_sheet: one of the game's face-button icon sheets (rf/glyphs.cpp) */   /* rep: a texture pack's replacement (rf/textures.cpp), rep_extra
                                                                           more mip levels than the game's (its scale, as a power of two) */
 static int tex_lod_extra[3];   /* per unit, for sampler_for: the replacement's extra levels */
 static int tex_packed[3];      /* per unit, for sampler_for: a texture pack's replacement is bound (smooth_packs) */
 static Tex *texs; static int ntex, cap_tex;
 static Img white;
+static VkDeviceSize tex_bytes_total;
+static void tex_account(Tex *t) {
+    const VkDeviceSize now = (t->im.img ? t->im.bytes : 0) + (t->rep.img ? t->rep.bytes : 0);
+    tex_bytes_total = tex_bytes_total - t->bytes + now;
+    t->bytes = now;
+}
+static VkDeviceSize tex_budget(void) {
+    static long mb = -1;
+    if (mb < 0) { const char *e = getenv("PWR_VK_TEX_BUDGET"); mb = e ? atol(e) : 1536; if (mb < 64) mb = 64; }
+    return (VkDeviceSize)mb << 20;
+}
+/* Keep the GPU's copies of textures within the budget (#6: a 4x texture pack grew them to several GB): the least
+   recently used ones let go now, uploaded or replaced again when next sampled. */
+static void tex_trim(const Tex *keep) {
+    const VkDeviceSize budget = tex_budget();
+    while (tex_bytes_total > budget) {
+        Tex *victim = NULL;
+        for (int i = 0; i < ntex; i++) {
+            Tex *x = &texs[i];
+            if (x == keep || (!x->im.img && !x->rep.img) || x->used_batch == batch_no) continue;
+            if (!victim || x->last_batch < victim->last_batch) victim = x;
+        }
+        if (!victim) break;
+        if (victim->im.img) img_retire(&victim->im);
+        if (victim->rep.img) img_retire(&victim->rep);
+        tex_account(victim);
+    }
+}
 
 /* bytes of one mip level; levels follow each other in guest memory, level 0 first */
 static uint32_t tex_level_size(const Tex *t, int l) { return (t->w >> l) * (t->h >> l) * (uint32_t)pica_tex_bpp[t->fmt] / 8; }
@@ -1576,7 +1606,7 @@ static VkImageView alias_view(uint32_t addr, uint32_t w, uint32_t h, int fmt, in
    its pixels in a staging buffer of its own and its image with the whole mip chain (this cache's view takes the levels
    it needs). On a Steam Deck the GX thread had spent up to 17 ms copying a 4096x4096 PNG into a new buffer and 1-5 ms
    creating its image (2026-11-03). Worker threads: device functions on objects of their own only. */
-typedef struct { VkBuffer buf; VkDeviceMemory bmem; VkImage img; VkDeviceMemory imem; uint32_t levels; } Staged;
+typedef struct { VkBuffer buf; VkDeviceMemory bmem; VkImage img; VkDeviceMemory imem; uint32_t levels; VkDeviceSize bytes; } Staged;
 static void stage_drop(void *p) {
     Staged *st = p; if (!st) return;
     if (st->img) vkDestroyImage(dev, st->img, NULL);
@@ -1606,6 +1636,7 @@ static void *stage_make(const uint8_t *rgba, uint32_t w, uint32_t h) {
     VkMemoryAllocateInfo ii = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = mr.size,
         .memoryTypeIndex = mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) };
     if (vkAllocateMemory(dev, &ii, NULL, &st->imem) || vkBindImageMemory(dev, st->img, st->imem, 0)) goto fail;
+    st->bytes = mr.size;
     return st;
 fail:
     stage_drop(st);
@@ -1635,7 +1666,7 @@ static void tex_replace(Tex *t) {
             .format = VK_FORMAT_R8G8B8A8_UNORM, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, 1 } };
         VkImageView view;
         if (vkCreateImageView(dev, &vi, NULL, &view)) { stage_drop(st); t->rep_key = 0; return; }
-        t->rep = (Img){ st->img, st->imem, view };
+        t->rep = (Img){ st->img, st->imem, view, st->bytes };
         bset->sbuf[bset->nsbuf] = st->buf; bset->smem[bset->nsbuf] = st->bmem; bset->nsbuf++;   /* freed after this batch */
         ub = st->buf;
         free(st);
@@ -1837,15 +1868,27 @@ static VkImageView tex_get_(int unit, int *full) {
     wb_complete_range(addr, addr + size, NULL);   /* a target drawn in an earlier batch, or a GPU copy put off: its bytes are the texture's */
     wb_ctx[0] = 0;
     Tex *t = NULL;
-    for (int i = 0; i < ntex; i++) if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
+    Tex *free_slot = NULL;
+    for (int i = 0; i < ntex; i++) {
+        if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
+        if (!free_slot && !texs[i].im.img && !texs[i].rep.img && texs[i].used_batch != batch_no) free_slot = &texs[i];
+    }
     int need = 0;
     if (!t) {
-        if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
-        t = &texs[ntex++]; memset(t, 0, sizeof *t);
+        if (free_slot) t = free_slot;
+        else {
+            if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
+            t = &texs[ntex++];
+        }
+        memset(t, 0, sizeof *t);
         t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels;
         img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
         to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
         t->hash = hash_mem(addr, size); t->checked_list = list_no; need = 1;
+    } else if (!t->im.img) {   /* let go to stay within the budget: make it again and upload it */
+        img_create_mip(&t->im, w, h, (uint32_t)levels, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+        to_general(cb_up, t->im.img, VK_IMAGE_ASPECT_COLOR_BIT);
+        t->checked_list = 0; need = 1;
     } else if (t->checked_list != list_no) {
         t->checked_list = list_no;
         uint64_t hh = hash_mem(addr, size);
@@ -1887,6 +1930,8 @@ static VkImageView tex_get_(int unit, int *full) {
     if (need && tex_upload(t)) { t->checked_list = 0; t->hash = 0; *full = 1; return NULL; }   /* hash 0: re-upload after the flush */
     if (t->rep_key && !t->rep.img) tex_replace(t);
     t->used_batch = t->last_batch = batch_no;
+    tex_account(t);
+    tex_trim(t);
     if (t->rep.img) { tex_lod_extra[unit] = t->rep_extra; tex_packed[unit] = 1; return t->rep.view; }
     return t->im.view;
 }

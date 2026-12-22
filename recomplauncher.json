@@ -3,6 +3,7 @@
     "format": 1,
     "name": "Recomp Force",
     "repo": "gminustwo/recomp-force",
+    "handles_discord_presence": true,
     "saves": [
         "{install}/user/native-save/savedata",
         "{local}/recomp-force/user/native-save/savedata"
