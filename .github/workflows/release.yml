@@ -100,7 +100,7 @@ jobs:
           # linuxdeploy bundles an old strip that fails on the .relr.dyn sections of Ubuntu 24.04's libraries;
           # appimage.sh already strips the program itself and sets APPIMAGE_EXTRACT_AND_RUN (no FUSE needed).
           NO_STRIP: 'true'
-        run: tools/package/appimage.sh build
+        run: bash tools/package/appimage.sh build
       - uses: actions/upload-artifact@v7
         with:
           name: linux-package
@@ -149,7 +149,7 @@ jobs:
           export RF_ZSTD_SOURCE="$PWD/deps/zstd"
           export RF_PNG_SOURCE="$PWD/deps/libpng"
           export MOLTENVK="$PWD/deps/MoltenVK"
-          tools/package/macos.sh build
+          bash tools/package/macos.sh build
       - uses: actions/upload-artifact@v7
         with:
           name: macos-package
