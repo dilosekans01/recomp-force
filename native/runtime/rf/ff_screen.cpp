@@ -3254,6 +3254,19 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             }
             ammo_on = ammo[2] > ammo[0] && ammo[3] > ammo[1];
         }
+        // (the button prompt badges of the AUX strip are image quads stacked on one center: the X and ZR icons; left out,
+        // the ammo icons and counts stay)
+        std::vector<char> prompt_badge(static_cast<std::size_t>(n), 0);
+        for (int i = 0; i < n; i++) {
+            if (q[i].kind != 2 || !ammo_piece(i)) continue;
+            float bi[4]; bounds(i, bi);
+            for (int j = i + 1; j < n; j++) {
+                if (q[j].kind != 2 || !ammo_piece(j)) continue;
+                float bj[4]; bounds(j, bj);
+                if (std::fabs((bi[0] + bi[2]) - (bj[0] + bj[2])) < 2.f && std::fabs((bi[1] + bi[3]) - (bj[1] + bj[3])) < 2.f)
+                    prompt_badge[static_cast<std::size_t>(i)] = prompt_badge[static_cast<std::size_t>(j)] = 1;
+            }
+        }
         if (ammo_on) {
             for (int c = 0; c < 4; c++) ammo_native[c].store(ammo[c], std::memory_order_relaxed);
             ammo_seen.store(true, std::memory_order_relaxed);
@@ -3303,12 +3316,13 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
                 if (radar >= 0 && i == radar) {
                     mv[i].keep = 1; mv[i].alpha_from_color = 1; mv[i].cropped = 1; mv[i].kept = kept;
                     mv[i].grow = sx; mv[i].grow_x = a[0]; mv[i].grow_y = a[3];
-                    mv[i].dx = (r[2] + 1.f) * 120.f - a[0] * sx;
+                    mv[i].dx = (r[2] + 1.f) * 120.f - a[0];
                     mv[i].dy = (r[1] + 1.f) * 200.f * k - a[3];
                     const float p = 3.f / sx;   // (nothing of the picture past its backing)
                     mv[i].crop[0] = std::max(36.f, a[0] - p); mv[i].crop[1] = std::max(88.f, a[1] - p);
                     mv[i].crop[2] = std::min(212.f, a[2] + p); mv[i].crop[3] = std::min(268.f, a[3] + p);
                 } else if (ammo_on && ammo_rect && ammo_piece(i)) {
+                    if (prompt_badge[static_cast<std::size_t>(i)]) continue;
                     mv[i].keep = 1;
                     mv[i].grow = as; mv[i].grow_x = ammo[0]; mv[i].grow_y = ammo[3];
                     mv[i].dx = (ar[2] + 1.f) * 120.f - ammo[0] * as;
