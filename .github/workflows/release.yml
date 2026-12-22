@@ -155,8 +155,11 @@ jobs:
           name: macos-package
           path: dist/recomp-force-*-macos-arm64.zip
 
-  release:
-    needs: [windows, linux, macos]
+  # Each platform publishes its own package as soon as its build passes, so a macOS
+  # runner outage does not block the Windows and Linux release files. A later macOS
+  # rerun adds the macOS package to the same release.
+  publish-windows:
+    needs: windows
     if: ${{ !endsWith(github.ref_name, '-test') }}
     runs-on: ubuntu-latest
     permissions:
@@ -164,15 +167,15 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          name: windows-package
           path: dist
-          merge-multiple: true
-      - name: Publish release
+      - name: Publish Windows package
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          for f in dist/recomp-force-*-windows-x64.zip dist/recomp-force-*-x86_64.AppImage dist/recomp-force-*-macos-arm64.zip; do
+          for f in dist/recomp-force-*-windows-x64.zip; do
             if [ ! -f "$f" ]; then
               echo "::error::missing package $f"
               ls -l dist || true
@@ -184,6 +187,81 @@ jobs:
           title="Recomp Force ${tag#v}"
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release upload "$tag" dist/* --clobber
+          elif gh release create "$tag" dist/* --title "$title" --generate-notes; then
+            true
           else
-            gh release create "$tag" dist/* --title "$title" --generate-notes
+            # Another platform may have created the release at the same time.
+            gh release upload "$tag" dist/* --clobber
+          fi
+
+  publish-linux:
+    needs: linux
+    if: ${{ !endsWith(github.ref_name, '-test') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux-package
+          path: dist
+      - name: Publish Linux package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for f in dist/recomp-force-*-x86_64.AppImage; do
+            if [ ! -f "$f" ]; then
+              echo "::error::missing package $f"
+              ls -l dist || true
+              exit 1
+            fi
+          done
+          ls -l dist
+          tag="${GITHUB_REF_NAME}"
+          title="Recomp Force ${tag#v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          elif gh release create "$tag" dist/* --title "$title" --generate-notes; then
+            true
+          else
+            # Another platform may have created the release at the same time.
+            gh release upload "$tag" dist/* --clobber
+          fi
+
+  publish-macos:
+    needs: macos
+    if: ${{ !endsWith(github.ref_name, '-test') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: macos-package
+          path: dist
+      - name: Publish macOS package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for f in dist/recomp-force-*-macos-arm64.zip; do
+            if [ ! -f "$f" ]; then
+              echo "::error::missing package $f"
+              ls -l dist || true
+              exit 1
+            fi
+          done
+          ls -l dist
+          tag="${GITHUB_REF_NAME}"
+          title="Recomp Force ${tag#v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          elif gh release create "$tag" dist/* --title "$title" --generate-notes; then
+            true
+          else
+            # Another platform may have created the release at the same time.
+            gh release upload "$tag" dist/* --clobber
           fi
