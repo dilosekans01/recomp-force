@@ -42,6 +42,18 @@ def main():
         sys.exit(f'unexpected libraries: {dlls}')
     for dll in dlls:
         shutil.copy2(MSYS / 'ucrt64/bin' / dll, out / dll)
+    # MSYS2's SDL2 can be sdl2-compat: a wrapper that loads SDL3.dll at run time (not an import, so ldd does not list
+    # it). Without SDL3.dll beside it, the program stops at start with "Failed loading SDL3 library".
+    sdl2 = out / 'SDL2.dll'
+    if b'sdl2-compat' in sdl2.read_bytes():
+        sdl3 = MSYS / 'ucrt64/bin/SDL3.dll'
+        if not sdl3.is_file():
+            sys.exit(f'{sdl3}: missing (MSYS2 SDL2 is sdl2-compat: pacman -S mingw-w64-ucrt-x86_64-sdl3)')
+        shutil.copy2(sdl3, out / sdl3.name)
+        subprocess.run([str(MSYS / 'ucrt64/bin/strip.exe'), '-s', str(out / sdl3.name)], check=True, env=env)
+        license3 = MSYS / 'ucrt64/share/licenses/SDL3/LICENSE.txt'
+        if license3.is_file():
+            shutil.copy2(license3, out / 'LICENSE-SDL3.txt')
     # shaderc, which runtime/pica_vsgen.c loads by name (not a link-time library, so ldd does not list it) to compile the
     # game's vertex shaders; without it they run on the GPU's interpreter. MSYS2's needs only Windows' own libraries.
     shaderc = MSYS / 'ucrt64/bin/libshaderc_shared.dll'
