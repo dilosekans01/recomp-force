@@ -51,9 +51,21 @@ def main():
             sys.exit(f'{sdl3}: missing (MSYS2 SDL2 is sdl2-compat: pacman -S mingw-w64-ucrt-x86_64-sdl3)')
         shutil.copy2(sdl3, out / sdl3.name)
         subprocess.run([str(MSYS / 'ucrt64/bin/strip.exe'), '-s', str(out / sdl3.name)], check=True, env=env)
+        # SDL3.dll's own dependencies (libiconv-2.dll): ldd of the program does not list them
+        ldd3 = subprocess.run([str(MSYS / 'usr/bin/ldd.exe'), str(out / sdl3.name)], capture_output=True, text=True, check=True, env=env).stdout
+        for extra in sorted({m.group(1) for m in re.finditer(r'=> /ucrt64/bin/(\S+\.dll)', ldd3, re.I)} - set(dlls)):
+            src = MSYS / 'ucrt64/bin' / extra
+            if not src.is_file():
+                sys.exit(f'{src}: missing (needed by SDL3.dll)')
+            shutil.copy2(src, out / extra)
+            subprocess.run([str(MSYS / 'ucrt64/bin/strip.exe'), '-s', str(out / extra)], check=True, env=env)
         license3 = MSYS / 'ucrt64/share/licenses/SDL3/LICENSE.txt'
         if license3.is_file():
             shutil.copy2(license3, out / 'LICENSE-SDL3.txt')
+        iconv = MSYS / 'ucrt64/share/licenses/libiconv'
+        for f in ('COPYING.LIB', 'COPYING'):
+            if (iconv / f).is_file():
+                shutil.copy2(iconv / f, out / f'LICENSE-libiconv-{f}.txt')
     # shaderc, which runtime/pica_vsgen.c loads by name (not a link-time library, so ldd does not list it) to compile the
     # game's vertex shaders; without it they run on the GPU's interpreter. MSYS2's needs only Windows' own libraries.
     shaderc = MSYS / 'ucrt64/bin/libshaderc_shared.dll'
