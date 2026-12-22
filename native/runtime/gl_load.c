@@ -66,7 +66,14 @@ GLuint rf_gl_shader(const char *name, GLenum type, const char *header, const cha
 GLuint rf_gl_link(const char *name, GLuint vs, GLuint fs) {
     GLuint p = glCreateProgram();
     glAttachShader(p, vs); glAttachShader(p, fs);
+#ifdef __SWITCH__
+    /* without OpenGL's lock, as the compile thread's links (pica_gl.c): the renderer's generic programs held it seconds each at
+       the start, and the presenter could not draw the shader meter meanwhile. PWR_GL_LINK_LOCKED=1: held. */
+    static int locked = -1; if (locked < 0) locked = getenv("PWR_GL_LINK_LOCKED") != NULL;
+    if (locked) glLinkProgram(p); else (rf_glLinkProgram)(p);
+#else
     glLinkProgram(p);
+#endif
     GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[2048] = ""; glGetProgramInfoLog(p, sizeof log, NULL, log);

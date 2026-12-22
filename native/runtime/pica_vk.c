@@ -2338,12 +2338,26 @@ void k_sleep_ns(int64_t ns);   /* (kernel.c) */
 static int preload_wait = 1; static atomic_int preload_done, preload_all;
 void pica_vk_preload_wait(int on) { preload_wait = on; }
 int pica_vk_preload_progress(int *done, int *all) {   /* (while the game waits for them, after its first second) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preload_progress(done, all);   /* (the OpenGL renderer's: pica_gl.c) */
+#endif
     const int n = atomic_load(&preload_all);
     if (!n || now_ms() - preload_t0 < 1000.0) return 0;
     *done = atomic_load(&preload_done); *all = n;
     return 1;
 }
-int pica_vk_preloading(void) { return atomic_load(&preload_all) != 0; }   /* (main.c's watchdog: slow, not stuck) */
+int pica_vk_preloading(void) {   /* (main.c's watchdog: slow, not stuck) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preloading();
+#endif
+    return atomic_load(&preload_all) != 0;
+}
+int pica_vk_preload_each_start(void) {   /* (the overlay's words under the meter) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preload_each_start();
+#endif
+    return 0;
+}
 static void *preload_worker_first(void *arg) {   /* (Precompile shaders: before the game draws) */
     (void)arg;
     static int delay = -1;

@@ -1077,8 +1077,27 @@ static int gen_find(uint64_t key, const char *text, size_t len) {
     atomic_store(&ngen, i + 1);
     return i;
 }
+static atomic_int jobs_queued, jobs_done;   /* (the start waits for the saved programs: pica_gl_init) */
+/* The overlay's "PREPARING SHADERS" meter (pica_vk_preload_progress), from the renderer's start until the saved programs are
+   made: its own shaders first (SP_INIT units: a compile 2, a link of the generic fragment shader 11, each about a third of a
+   second on the Switch), then one unit for each saved program. The Switch showed a black screen for all of it (msr2ds
+   2026-12-21, the user: "it has a blank screen for quite a while before starting ... can you add a meter for that"). */
+#define SP_INIT 28
+static atomic_int sp_on, sp_done, sp_all, sp_saved;
+static double sp_t0;
+static void sp_step(int units) { atomic_fetch_add(&sp_done, units); }
+int pica_gl_preload_progress(int *done, int *all) {
+    if (!atomic_load(&sp_on) || prof_now() - sp_t0 < 500.0) return 0;
+    const int saved = atomic_load(&sp_saved), made = atomic_load(&jobs_done);
+    *all = atomic_load(&sp_all); *done = atomic_load(&sp_done) + (saved ? (made < saved ? made : saved) : 0);
+    if (*done > *all) *done = *all;
+    return *all > 0;
+}
+int pica_gl_preloading(void) { return atomic_load(&sp_on); }
+int pica_gl_preload_each_start(void) { return !(get_program_binary && program_binary); }   /* (no binaries: at every start) */
 static void compile_queue(int i) {
     static int started;
+    atomic_fetch_add(&jobs_queued, 1);
     pthread_mutex_lock(&jq_lock);
     if (!started) { extern void *pica_gl_compiler(void *); pthread_t th; started = 1; if (!pthread_create(&th, NULL, pica_gl_compiler, NULL)) pthread_detach(th); }
     jq[jq_tail] = i; jq_tail = (jq_tail + 1) % (MAX_PROG + 1);
@@ -1193,6 +1212,18 @@ static void cache_save(void) {
 /* at exit (main thread): what the compiles made since the last save */
 void pica_gl_saves_wait(void) { if (state == 1 && atomic_load(&cache_dirty)) cache_save(); }
 /* at the start (GX thread): the last run's translations and programs, queued to be made again now */
+/* how many programs the saved file holds (for the meter, before the renderer's own shaders: cache_load, which needs them, may
+   take fewer: those of another build or driver are left out) */
+static int cache_count(void) {
+    FILE *f = fopen(CACHE_FILE, "rb");
+    if (!f) return 0;
+    char magic[8]; uint32_t n = 0, np = 0; int ok = fread(magic, 1, 8, f) == 8 && !memcmp(magic, CACHE_MAGIC, 8) && !fseek(f, (long)sizeof cache_stamp, SEEK_CUR) &&
+                                                fread(&n, 4, 1, f) == 1 && n <= MAX_GEN;
+    for (uint32_t i = 0; ok && i < n; i++) { uint64_t key; uint32_t len; ok = fread(&key, 8, 1, f) == 1 && fread(&len, 4, 1, f) == 1 && len <= (1u << 22) && !fseek(f, (long)len, SEEK_CUR); }
+    if (ok && fread(&np, 4, 1, f) != 1) np = 0;
+    fclose(f);
+    return ok && np <= MAX_PROG ? (int)np : 0;
+}
 static void cache_load(void) {
     FILE *f = fopen(CACHE_FILE, "rb");
     if (!f) return;
@@ -1232,6 +1263,7 @@ static void cache_load(void) {
     fprintf(stderr, "pica_gl: " CACHE_FILE ": %d translations, %d programs (%d binaries) queued (%.0f ms)%s\n", nv, np, nb, prof_now() - t0, ok ? "" : ", the rest unreadable");
 }
 
+static int link_locked(void) { static int on = -1; if (on < 0) on = getenv("PWR_GL_LINK_LOCKED") != NULL; return on; }
 /* the compile thread: makes each queued program, from its binary if it has one (no compiling), else from its shaders
    (compiled once each, kept for the next programs), and saves the cache when idle (at most every 5 s) */
 void *pica_gl_compiler(void *arg) {
@@ -1293,7 +1325,15 @@ void *pica_gl_compiler(void *arg) {
                 prog = glCreateProgram();
                 glAttachShader(prog, vs); glAttachShader(prog, fs);
                 if (binaries) program_parameteri(prog, 0x8257 /* GL_PROGRAM_BINARY_RETRIEVABLE_HINT */, GL_TRUE);
+#ifdef __SWITCH__
+                /* the link without OpenGL's lock (rf_gl_lock.h): its work is Mesa's linker and nouveau's code generator,
+                   no state of the driver's the other contexts use (the code goes to the GPU at the program's first draw, on
+                   the GX worker, locked). Held, each new program stopped every draw ~0.28 s (msr2ds on the console,
+                   2026-12-21: frame drops when a shot first hit something). PWR_GL_LINK_LOCKED=1: held, as before. */
+                if (link_locked()) glLinkProgram(prog); else (rf_glLinkProgram)(prog);
+#else
                 glLinkProgram(prog);
+#endif
                 GLint ok = 0; glGetProgramiv(prog, GL_LINK_STATUS, &ok);
                 if (!ok) {
                     char log[1024] = ""; glGetProgramInfoLog(prog, sizeof log, NULL, log);
@@ -1317,6 +1357,7 @@ void *pica_gl_compiler(void *arg) {
             if (!from_bin) atomic_store(&cache_dirty, 1);
             atomic_store(&p->state, 1);
         } else atomic_store(&p->state, -1);
+        atomic_fetch_add(&jobs_done, 1);
         if (trace) fprintf(stderr, "pica_gl: program %d (vertex %u, %s fragment) %s in %.1f ms\n", i, p->vs, p->spec ? "specialized" : "generic",
                            !prog ? "failed" : from_bin ? "loaded" : "made", prof_now() - t0);
     }
@@ -1368,6 +1409,9 @@ int pica_gl_init(void) {
     state = 0;
     if (vgl_renderer_bind()) { fprintf(stderr, "pica_gl: no context for the renderer\n"); return -1; }
     owner = pthread_self();
+    if (preload_on && !getenv("PWR_NO_PRELOAD")) {   /* the meter's whole: the saved programs counted (cache_load takes them later) */
+        sp_t0 = prof_now(); atomic_store(&sp_done, 0); atomic_store(&sp_all, SP_INIT + cache_count()); atomic_store(&sp_on, 1);
+    }
     prof_on = getenv("PWR_GL_PROF") != NULL;
     if (getenv("PWR_GL_DEBUG")) {
         typedef void (APIENTRY *Callback)(GLenum, GLenum, GLuint, GLenum, GLsizei, const GLchar *, const void *);
@@ -1407,14 +1451,23 @@ int pica_gl_init(void) {
         char header[2048];
         for (int nd = 0; nd < 2; nd++) {
             fs_header(header, sizeof header, nd, NULL);
-            if (!(fs_gen_sh[nd] = rf_gl_shader(nd ? "pica (no depth write)" : "pica", GL_FRAGMENT_SHADER, header, pica_frag))) return -1;
+            if (!(fs_gen_sh[nd] = rf_gl_shader(nd ? "pica (no depth write)" : "pica", GL_FRAGMENT_SHADER, header, pica_frag))) { atomic_store(&sp_on, 0); return -1; }
+            sp_step(2);
         }
         vs_header(header, sizeof header);
         vs_cpu_sh = rf_gl_shader("pica", GL_VERTEX_SHADER, header, pica_vert);
+        sp_step(2);
+#ifdef __SWITCH__
+        /* (the interpreter's programs only for PWR_GL_GPU_VS: in msr2ds, linking them with the generic fragment shader held the
+           start 3.5 s each on the console, 2026-12-21) */
+        vs_int_sh = getenv("PWR_GL_GPU_VS") ? rf_gl_shader("pica_vs", GL_VERTEX_SHADER, header, pica_vs_vert) : 0;
+#else
         vs_int_sh = rf_gl_shader("pica_vs", GL_VERTEX_SHADER, header, pica_vs_vert);
+#endif
         if (!vs_cpu_sh) return -1;
         for (int nd = 0; nd < 2; nd++) {
-            if (!(prog_cpu[nd] = rf_gl_link("pica", vs_cpu_sh, fs_gen_sh[nd]))) return -1;
+            if (!(prog_cpu[nd] = rf_gl_link("pica", vs_cpu_sh, fs_gen_sh[nd]))) { atomic_store(&sp_on, 0); return -1; }
+            sp_step(11);
             setup_program(prog_cpu[nd]);
             if (vs_int_sh && (prog_interp[nd] = rf_gl_link("pica_vs", vs_int_sh, fs_gen_sh[nd]))) setup_program(prog_interp[nd]);
         }
@@ -1490,6 +1543,22 @@ int pica_gl_init(void) {
             spec_on ? "specialized" : "generic", get_program_binary && program_binary && program_parameteri ? "kept" : "unavailable",
             dmap ? "mapped for good" : "mapped per draw");
     if (preload_on && !getenv("PWR_NO_PRELOAD")) cache_load();
+    atomic_store(&sp_done, SP_INIT); atomic_store(&sp_saved, atomic_load(&jobs_queued)); atomic_store(&sp_all, SP_INIT + atomic_load(&sp_saved));
+#ifdef __SWITCH__
+    {   /* the saved programs made before the game's first draw, with the meter up (msr2ds 2026-12-21: made while the title ran,
+           their links held OpenGL's lock and kept it at 3 FPS). PWR_GL_NO_PRELOAD_WAIT=1: the title meanwhile. */
+        const int want = atomic_load(&jobs_queued);
+        extern int rf_gl_lock_mine(void);   /* (never with the lock held here: the compile thread could not take it) */
+        if (want && !getenv("PWR_GL_NO_PRELOAD_WAIT") && !rf_gl_lock_mine()) {
+            const double t0 = prof_now();
+            while (atomic_load(&jobs_done) < want && !atomic_load(&compiler_dead) && prof_now() - t0 < 120000.0) {
+                const struct timespec ts = { 0, 10000000 }; nanosleep(&ts, NULL);
+            }
+            fprintf(stderr, "pica_gl: %d of the %d saved programs made before the first draw (%.1f s)\n", atomic_load(&jobs_done), want, (prof_now() - t0) / 1000.0);
+        }
+    }
+#endif
+    atomic_store(&sp_on, 0);
     return 0;
 }
 

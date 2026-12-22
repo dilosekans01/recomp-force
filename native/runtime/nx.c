@@ -157,6 +157,7 @@ int rf_gl_lock(void) {
     if (g_lock_prof && !g_lock_depth++) { g_lock_t0 = armGetSystemTick(); g_lock_site = (uintptr_t)__builtin_return_address(0); }
     return 1;
 }
+int rf_gl_lock_mine(void) { return mutexIsLockedByCurrentThread(&g_gl_lock.lock); }   /* (pica_gl.c: the start's wait for the compiles) */
 void rf_gl_unlock(const int *held) {
     (void)held;
     if (g_lock_prof > 0 && !--g_lock_depth) lock_note(g_lock_site, armGetSystemTick() - g_lock_t0);

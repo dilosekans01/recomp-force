@@ -11,6 +11,9 @@ void pica_gl_draw(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t
                   const uint32_t *slots, uint32_t n, int topo);
 void pica_gl_flush(void);
 void pica_gl_filled(uint32_t start, uint32_t end);
+int pica_gl_preload_progress(int *done, int *all);   /* the shaders made before the first draw: 1 while that lasts (pica_vk_preload_progress) */
+int pica_gl_preloading(void);
+int pica_gl_preload_each_start(void);   /* 1: the driver keeps no programs, so that happens at each start */
 void pica_gl_gx_reads(uint32_t start, uint32_t end);
 int  pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags);
 void pica_gl_state_reset(void);
