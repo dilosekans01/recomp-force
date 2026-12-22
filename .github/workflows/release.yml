@@ -1,0 +1,189 @@
+# Builds the release packages when a version tag (v...) is pushed and publishes them
+# as a GitHub release. The launcher's updater reads these release files.
+# A test tag ending in -test (for example v0.0.3-test) builds the packages but does
+# not publish a release.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the tag matches RF_NATIVE_VERSION
+        run: |
+          version="$(sed -n 's/^set(RF_NATIVE_VERSION "\([^"]*\)").*/\1/p' native/CMakeLists.txt | tr -d '\r')"
+          tag="${GITHUB_REF_NAME}"
+          tag_version="${tag#v}"
+          version_num="$(printf '%s\n' "$version" | grep -oE '^[0-9]+(\.[0-9]+)*' || true)"
+          tag_num="$(printf '%s\n' "$tag_version" | grep -oE '^[0-9]+(\.[0-9]+)*' || true)"
+          if [ -z "$version_num" ] || [ "$tag_num" != "$version_num" ]; then
+            echo "::error::tag $tag does not match RF_NATIVE_VERSION $version in native/CMakeLists.txt: update the version before you tag"
+            exit 1
+          fi
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            base-devel
+            coreutils
+            curl
+            perl
+            tar
+            bzip2
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-python
+      - name: Build online libraries
+        run: JOBS="$(nproc)" bash tools/build_netdeps.sh "$PWD/build/netdeps"
+      - name: Build
+        run: |
+          cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRF_NETDEPS="$(cygpath -m "$PWD/build/netdeps")" \
+            -DRF_UPDATE_REPO="${{ github.repository }}"
+          cmake --build build -j "$(nproc)"
+      - name: Package
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: python tools/package/windows.py build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-package
+          path: dist/recomp-force-*-windows-x64.zip
+
+  linux:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build g++ pkg-config \
+            libvulkan-dev glslc glslang-tools libpng-dev zlib1g-dev libsdl2-dev libzstd-dev \
+            patchelf file wget
+      - name: Download linuxdeploy
+        run: |
+          wget -q -O "$GITHUB_WORKSPACE/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/1-alpha-20251107-1/linuxdeploy-x86_64.AppImage
+          chmod +x "$GITHUB_WORKSPACE/linuxdeploy-x86_64.AppImage"
+      - name: Build AppImage
+        env:
+          LINUXDEPLOY: ${{ github.workspace }}/linuxdeploy-x86_64.AppImage
+          RF_UPDATE_REPO: ${{ github.repository }}
+          # linuxdeploy bundles an old strip that fails on the .relr.dyn sections of Ubuntu 24.04's libraries;
+          # appimage.sh already strips the program itself and sets APPIMAGE_EXTRACT_AND_RUN (no FUSE needed).
+          NO_STRIP: 'true'
+        run: bash tools/package/appimage.sh build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-package
+          path: dist/*.AppImage
+
+  macos:
+    needs: check
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.x'
+      - name: Install build tools
+        run: brew install cmake ninja
+      - name: Fetch dependency sources
+        run: |
+          mkdir -p deps/SDL2 deps/zstd deps/libpng deps/MoltenVK
+          curl -fsSL https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz | tar -xz --strip-components=1 -C deps/SDL2
+          curl -fsSL https://github.com/facebook/zstd/archive/refs/tags/v1.6.0.tar.gz | tar -xz --strip-components=1 -C deps/zstd
+          curl -fsSL https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.49.tar.gz | tar -xz --strip-components=1 -C deps/libpng
+          curl -fsSL -o deps/MoltenVK.tar https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+          tar -xf deps/MoltenVK.tar -C deps/MoltenVK
+          git clone --depth 1 --branch v2025.5 --recurse-submodules --shallow-submodules \
+            https://github.com/google/shaderc.git deps/shaderc
+      - name: Build shaderc for the runtime
+        run: |
+          cmake -S deps/shaderc -B shaderc-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSHADERC_SKIP_TESTS=ON \
+            -DSHADERC_SKIP_EXAMPLES=ON \
+            -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+            -DSHADERC_ENABLE_WERROR_COMPILE=OFF
+          cmake --build shaderc-build --target shaderc_shared glslc_exe
+      - name: Build macOS app
+        env:
+          RF_UPDATE_REPO: ${{ github.repository }}
+        run: |
+          export SHADERC="$(find "$PWD/shaderc-build" -name 'libshaderc_shared.1.dylib' | head -n 1)"
+          export SHADERC_LICENSE="$PWD/deps/shaderc/LICENSE"
+          export GLSLC="$PWD/shaderc-build/glslc/glslc"
+          export RF_SDL2_SOURCE="$PWD/deps/SDL2"
+          export RF_ZSTD_SOURCE="$PWD/deps/zstd"
+          export RF_PNG_SOURCE="$PWD/deps/libpng"
+          export MOLTENVK="$PWD/deps/MoltenVK"
+          bash tools/package/macos.sh build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-package
+          path: dist/recomp-force-*-macos-arm64.zip
+
+  release:
+    needs: [windows, linux, macos]
+    if: ${{ !endsWith(github.ref_name, '-test') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          for f in dist/recomp-force-*-windows-x64.zip dist/recomp-force-*-x86_64.AppImage dist/recomp-force-*-macos-arm64.zip; do
+            if [ ! -f "$f" ]; then
+              echo "::error::missing package $f"
+              ls -l dist || true
+              exit 1
+            fi
+          done
+          ls -l dist
+          tag="${GITHUB_REF_NAME}"
+          title="Recomp Force ${tag#v}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --title "$title" --generate-notes
+          fi

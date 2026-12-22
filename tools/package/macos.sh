@@ -37,8 +37,10 @@ glslc="$(command -v glslc || true)"; glslang=
 [ -n "$glslc$glslang" ] || { echo "no glslc or glslangValidator" >&2; exit 1; }
 
 netdeps="${RF_NETDEPS:-$HOME/recomp-force-netdeps}"   # online rooms' libraries (built there when missing)
+repo="${RF_UPDATE_REPO:-gminustwo/recomp-force}"
 MACOS_MIN=$min JOBS="$jobs" bash "$root/tools/build_netdeps.sh" "$netdeps"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DRF_NETDEPS="$netdeps" \
+      -DRF_UPDATE_REPO="$repo" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DRF_SDL2_SOURCE="$RF_SDL2_SOURCE" -DRF_ZSTD_SOURCE="$RF_ZSTD_SOURCE" -DRF_PNG_SOURCE="$RF_PNG_SOURCE" \
       -DVulkan_LIBRARY="$mvk_lib" -DVulkan_INCLUDE_DIR="$mvk_include" -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
