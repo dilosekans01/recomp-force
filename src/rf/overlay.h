@@ -44,7 +44,7 @@ struct PlayerSettings {
     bool hud_within_16_9 = false; ///< Ultrawide: the HUD at the corners of the view's middle 16:9
     bool show_cockpit = true;     ///< recomp-force: the Mech's cockpit frame around the view in play
     float field_of_view = 60.f;   ///< recomp-force: the field of view in play, up and down (the game's 60 degrees)
-    std::array<int, 3> hud_place{0, 1, 2}; ///< recomp-force: the life bar, score and area map's places (0 top left, 1 top right, 2 bottom left, 3 not shown)
+    std::array<int, 4> hud_place{0, 1, 2, 4}; ///< recomp-force: the life bar, score, area map and AUX ammo's places (0 top left, 1 top right, 2 bottom left, 3 not shown, 4 bottom right)
     // recomp-force's sticks (Presentation::stick_deadzone_left ...)
     float stick_deadzone_left = .05f;  ///< A share of full tilt, 0..StickDeadZoneMax
     float stick_deadzone_right = .05f;

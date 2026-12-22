@@ -36,10 +36,10 @@ void PlayerSettings::Load(const std::string& path) {
     number("field_of_view", field_of_view);
     field_of_view = std::clamp(field_of_view, 60.f, 120.f);
     {
-        static const char* const keys[3] = {"hud_life", "hud_score", "hud_map"};
-        for (int i = 0; i < 3; i++) {
+        static const char* const keys[4] = {"hud_life", "hud_score", "hud_map", "hud_ammo"};
+        for (int i = 0; i < 4; i++) {
             const int v = static_cast<int>(file.Number("General", keys[i], hud_place[static_cast<std::size_t>(i)]));
-            if (v >= 0 && v < 4) hud_place[static_cast<std::size_t>(i)] = v;   // (3: not shown)
+            if (v >= 0 && v < 5) hud_place[static_cast<std::size_t>(i)] = v;   // (3: not shown, 4: bottom right)
         }
     }
     if (!show_minimap) hud_place[2] = 3, show_minimap = true;   // (the map's own switch until 2026-12-13: now its place, not shown)
@@ -143,6 +143,7 @@ void PlayerSettings::Save(const std::string& path) const {
     number("hud_life", hud_place[0]);
     number("hud_score", hud_place[1]);
     number("hud_map", hud_place[2]);
+    number("hud_ammo", hud_place[3]);
     number("minimap_size", minimap_size);
     number("minimap_opacity", minimap_opacity);
     number("minimap_brightness", minimap_brightness);

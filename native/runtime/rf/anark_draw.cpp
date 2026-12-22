@@ -920,11 +920,13 @@ extern "C" int ff_anark_touch_quads(RfAnarkQuad* out, int max) {
     // The loadout's MOD and chat buttons as words (2026-12-10, the user: "move the mods and messages. Place them on the
     // bottom left. you can keep it as text ... so no icons or anything. Text you create that does that functionality"):
     // each with its pad button after it, as the lobby's hints (X and L: the game leaves both unused there)
-    if (mods_label && have_place && quads.size() + 64 < static_cast<std::size_t>(max)) {
-        PortLine(place_of, hint_font, u"MODs \u02A3", RF_ANARK_KEY_LOADOUT_MODS, quads);
-        PortLine(place_of, hint_font, u"Messages \u0279", RF_ANARK_KEY_LOADOUT_MSGS, quads);
+    if (have_place && quads.size() + 64 < static_cast<std::size_t>(max)) {
+        if (mods_label) {
+            PortLine(place_of, hint_font, u"MODs \u02A3", RF_ANARK_KEY_LOADOUT_MODS, quads);
+            PortLine(place_of, hint_font, u"Messages \u0279", RF_ANARK_KEY_LOADOUT_MSGS, quads);
+        }
         // (and READY as words, 2026-12-10, the user: "Make a text version of READY and have it flash": green as the
-        // game's, R after it, while the game shows its button)
+        // game's, R after it, while the game shows its button; also in the solo loadout, which has no MODs label)
         static const float kGreen[3] = {.35f, 1.f, .35f};
         if (ready_shown) PortLine(place_of, hint_font, u"READY \u0287", RF_ANARK_KEY_LOADOUT_READY, quads, kGreen);
     }
