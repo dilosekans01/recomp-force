@@ -20,6 +20,7 @@ typedef struct {
     int toast_w, toast_h, toast_show; /* its size, and whether it shows (top center, pixel for pixel) */
     uint32_t scan_top, scan_bottom;   /* the screens' framebuffer addresses (RGB8; 0: none): the renderer's internal-
                                          resolution copies of them stand in for top and bottom (pica_gl.c) */
+    void (*decode_top)(void);         /* makes top's pixels, called only when there is no such copy (NULL: they are made) */
 } VglFrame;
 
 /* the window was made with SDL_WINDOW_OPENGL: its context, functions and the presenter's resources. 0 ok; else -1,

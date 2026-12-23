@@ -307,6 +307,20 @@ const Reword kRewords[] = {
     {"{tp:0.03}The aiming system uses trig",
      "{tp:0.03}Aim with \x01: Config B{p}{clr:FF9F00}Free Aim{/clr}. You can change the controls{p}in the {clr:FF9F00}Controls{/clr} menu.{/tp}"},
 };
+// The game's memory from *at on: *at moved up to its start (kHeapHi: none left); its end returned. To the page: past the
+// end of an allocation there is nothing on the Switch, and the check of every 64 KB alone crashed there (2026-12-22).
+u32 HeapFrom(u32* at) {
+    std::uint32_t base[256], size[256], state[256];
+    const int n = k_region_list(base, size, state, 256);
+    u32 start = kHeapHi, end;
+    for (int i = 0; i < n; i++) if (size[i] && base[i] + size[i] > *at) start = std::min(start, std::max(base[i], *at));
+    *at = end = start;
+    for (bool more = start < kHeapHi; more;) {   // the allocations that go on where the last one ended
+        more = false;
+        for (int i = 0; i < n; i++) if (base[i] <= end && base[i] + size[i] > end) { end = base[i] + size[i]; more = true; }
+    }
+    return std::min(end, kHeapHi);
+}
 bool RewordAt(u32 a) {
     for (const Reword& r : kRewords) {
         u32 i = 0;
@@ -323,11 +337,9 @@ bool RewordAt(u32 a) {
     return false;
 }
 void Sticks() {
-    for (int i = 0; i < 64 && scan_at < kHeapHi && !Heap(scan_at); i++) scan_at = (scan_at + 0x10000u) & ~0xFFFFu;   // unused stretches
+    u32 end = HeapFrom(&scan_at);
     if (scan_at >= kHeapHi) { Wrap(); return; }
-    if (!Heap(scan_at)) return;
-    u32 end = std::min(scan_at + kSlice, kHeapHi);
-    for (u32 a = scan_at; a < end; a += 0x10000) if (!Heap(a)) { end = a; break; }
+    end = std::min(end, scan_at + kSlice);
     const auto c = [](u32 a) { return static_cast<std::uint16_t>(rd16(a)); };
     for (u32 a = scan_at; a + 8 <= end; a += 2) {
         if (c(a) == kPad && c(a + 2) == '(' && (c(a + 4) == 'R' || c(a + 4) == 'L') && c(a + 6) == ')') {   // ʤ(R) ʤ(L)
@@ -717,7 +729,7 @@ extern "C" void ff_patches_frame(void) {
             next = SDL_GetTicks() / 1000.0 + 2.0;
             found.clear();
             for (u32 a = kHeapLo; a < kHeapHi; a += 4) {
-                if ((a & 0xFFFF) == 0 && !Heap(a)) { a += 0xFFFC; continue; }
+                if ((a & 0xFFF) == 0 && !Heap(a)) { a += 0xFFC; continue; }
                 if (rd32(a) == 0x7EA5F8u) found.push_back(a);
             }
             std::fprintf(stderr, "test: %zu healths kept at their most\n", found.size());

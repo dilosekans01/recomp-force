@@ -60,6 +60,40 @@ void rt_mem_commit(uint32_t addr, size_t len) {
 #endif
 }
 
+/* Writes to guest memory that the GPU's caches must see (#37): the game's data-cache flushes and GX commands (gsp.c),
+   file reads (fs.c), the renderer's own write-backs (pica_vk.c). Each 4 KiB page holds the generation of its last such
+   write; a cached texture or target none of whose pages is newer than its hash need not be hashed again. Re-hashing every
+   texture and target in each command list that used it (about 15 a frame) was 40% of the GX thread's list time on a PC.
+   The generation is taken after the bytes are written, and a cache notes it before it hashes, so a write racing a hash is
+   seen the next time. */
+static uint32_t *page_gen;   /* 1 Mi pages: the whole 4 GiB */
+static uint32_t gen_now = 1, gen_floor;
+static uint32_t *pages(void) {
+    uint32_t *p = __atomic_load_n(&page_gen, __ATOMIC_ACQUIRE);
+    if (p) return p;
+    uint32_t *n = calloc((size_t)1 << 20, sizeof *n), *expected = NULL;
+    if (!n) return NULL;
+    if (!__atomic_compare_exchange_n(&page_gen, &expected, n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) { free(n); return expected; }
+    return n;
+}
+void rt_mem_written(uint32_t start, uint32_t end) {
+    uint32_t *p = pages();
+    const uint32_t g = __atomic_add_fetch(&gen_now, 1, __ATOMIC_ACQ_REL);
+    if (!p) { __atomic_store_n(&gen_floor, g, __ATOMIC_RELEASE); return; }
+    if (end <= start) return;
+    for (uint32_t i = start >> 12, last = (end - 1) >> 12; ; i++) { __atomic_store_n(&p[i], g, __ATOMIC_RELEASE); if (i == last) break; }
+}
+void rt_mem_written_all(void) { __atomic_store_n(&gen_floor, __atomic_add_fetch(&gen_now, 1, __ATOMIC_ACQ_REL), __ATOMIC_RELEASE); }
+uint32_t rt_mem_gen(void) { return __atomic_load_n(&gen_now, __ATOMIC_ACQUIRE); }
+int rt_mem_written_since(uint32_t start, uint32_t end, uint32_t gen) {
+    if (__atomic_load_n(&gen_floor, __ATOMIC_ACQUIRE) > gen) return 1;
+    const uint32_t *p = pages();
+    if (!p) return 1;
+    if (end <= start) return 0;
+    for (uint32_t i = start >> 12, last = (end - 1) >> 12; ; i++) { if (__atomic_load_n(&p[i], __ATOMIC_ACQUIRE) > gen) return 1; if (i == last) break; }
+    return 0;
+}
+
 /* write tmp over dst (rename() does not replace an existing file on Windows) */
 int rt_replace_file(const char *tmp, const char *dst) {
 #ifdef _WIN32

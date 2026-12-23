@@ -8,6 +8,9 @@
 #include "runtime.h"
 #include "dump.h"
 #include "rf/rf.h"
+#ifdef __SWITCH__
+#include "nx.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 void rf_romfs_note_read(uint64_t offset, uint64_t length);   /* rf/layered_fs.cpp: the log's "where:" lines (the packages read) */
@@ -233,15 +236,26 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
 }
 
+#ifdef __SWITCH__
+#define guest_fread rf_nx_fread     /* (nx.c: why the system must not get the 3DS's memory itself) */
+#define guest_fwrite rf_nx_fwrite
+#else
+#define guest_fread(p, n, f) fread(p, 1, n, f)
+#define guest_fwrite(p, n, f) fwrite(p, 1, n, f)
+#endif
 static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
     (void)t; FsFile *ff = s->svc_state; uint32_t id = cmd[0] >> 16;
     switch (id) {
     case 0x802: {   /* Read(offset u64, size, buffer) -> bytes read */
         uint64_t off = cmd[1] | ((uint64_t)cmd[2] << 32); uint32_t size = cmd[3], buf = cmd[5];
+#ifdef __SWITCH__
+        { extern void gsp_game_reads(uint32_t size); gsp_game_reads(size); }
+#endif
         if (ff->romfs && rf_romfs_layered()) {   /* rebuilt with the game mods' files (rf/layered_fs.cpp) */
             rt_mem_commit(buf, size);
             size_t n = rf_romfs_read(off, size, g_mem + buf);
             rf_romfs_note_read(off, n);
+            rt_mem_written(buf, buf + (uint32_t)n);   /* (the GPU sees what a read puts there: runtime.c) */
             cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
         }
         size_t n;
@@ -255,14 +269,15 @@ static void file_handle(KThread *t, uint32_t *cmd, KObject *s) {
         } else {
             fseeko(ff->f, (off_t)off, SEEK_SET);
             rt_mem_commit(buf, size);
-            n = fread(g_mem + buf, 1, size, ff->f);
+            n = guest_fread(g_mem + buf, size, ff->f);
         }
+        rt_mem_written(buf, buf + (uint32_t)n);
         cmd[0] = HDR(0x802, 2, 2); cmd[1] = RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xC; cmd[4] = buf; return;
     }
     case 0x803: {   /* Write(offset u64, size, flush, buffer) -> bytes written */
         uint64_t off = cmd[1] | ((uint64_t)cmd[2] << 32); uint32_t size = cmd[3], buf = cmd[6];
         size_t n = 0;
-        if (!ff->romfs) { fseeko(ff->f, (off_t)off, SEEK_SET); rt_mem_commit(buf, size); n = fwrite(g_mem + buf, 1, size, ff->f); fflush(ff->f); }
+        if (!ff->romfs) { fseeko(ff->f, (off_t)off, SEEK_SET); rt_mem_commit(buf, size); n = guest_fwrite(g_mem + buf, size, ff->f); fflush(ff->f); }
         cmd[0] = HDR(0x803, 2, 2); cmd[1] = ff->romfs ? RES_UNSUPPORTED : RES_OK; cmd[2] = (uint32_t)n; cmd[3] = (size << 4) | 0xA; cmd[4] = buf; return;
     }
     case 0x804: {   /* GetSize */

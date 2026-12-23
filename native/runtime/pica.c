@@ -56,6 +56,7 @@ static uint32_t top_fb[5];   /* the top screen's 0x116, 0x117, 0x11C, 0x11D, 0x1
 static int skip_right_eye, last_transfer_top, right_eye_transfer;
 extern int video_stereo(void);
 extern int g_samus_returns;
+int pica_right_eye_left_out(void) { return skip_right_eye; }   /* (GX thread) */
 unsigned long long g_right_eye_draws_skipped;
 static void map_hook(uint32_t fw, uint32_t fh);   /* Federation Force's map (below) */
 /* Memory the GPU wrote, which the texture dump leaves out (rf/textures.cpp): render targets drawn into, and what GX copies

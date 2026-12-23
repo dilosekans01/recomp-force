@@ -237,6 +237,7 @@ int rf_gl_has(const char *ext);
 GLuint rf_gl_program(const char *name, const char *header, const char *vs, const char *fs);
 /* the same in steps: one shader (header NULL: src as it is, its own #version line kept), and a program of two */
 GLuint rf_gl_shader(const char *name, GLenum type, const char *header, const char *src);
+GLuint rf_gl_shader_loc(const char *name, GLenum type, const char *header, const char *src);   /* (the varyings at their locations) */
 GLuint rf_gl_link(const char *name, GLuint vs, GLuint fs);
 #ifdef __SWITCH__
 #include "rf_gl_lock.h"   /* its driver takes one thread at a time: each call under a lock */

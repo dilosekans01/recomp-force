@@ -1656,6 +1656,15 @@ static void test_pad_frame(void) {
     held = want;
 #endif
 }
+/* PWR_EXIT_AT=<s>: closes the program at that run time as the window's close button does (tests on a console nobody holds) */
+static void test_exit_frame(void) {
+    static double at = -1, t0;
+    if (at < 0) { const char *e = getenv("PWR_EXIT_AT"); at = e ? atof(e) : 0; t0 = now_s(); }
+    if (at <= 0 || now_s() - t0 < at) return;
+    fprintf(stderr, "native: PWR_EXIT_AT: closing at %.0f s\n", now_s() - t0);
+    at = 0;
+    SDL_Event e; SDL_zero(e); e.type = SDL_QUIT; SDL_PushEvent(&e);
+}
 static int select_in_combo(int button) {   /* the Select button is in a combo with others: it acts when it comes up */
     const unsigned bit = input_combo_bit(button);
     for (int i = 0; i < COMBO_COUNT; i++) { const unsigned m = input_combo(i); if ((m & bit) && m != bit) return 1; }
@@ -2165,7 +2174,10 @@ static void mouse_frame(Rect rt) {
 
 #ifdef RF_OPENGL
 /* OpenGL: the frame laid out as the Vulkan path below does it, drawn and presented by video_gl.c */
-static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource *bottom) {
+static void decode_screen(const ScreenSource *s, int w, uint8_t *out);
+static ScreenSource gl_top_source;
+static void gl_decode_top(void) { decode_screen(&gl_top_source, TOP_W, top_px); }
+static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource *bottom, int top_decoded) {
     if (dw < 1 || dh < 1 || (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) return 1;
     Rect rt, rb; layout_rects(dw, dh, &rt, &rb);
     int single = effective_layout() == L_SINGLE; RfFrame mf = { { 0 }, { 0 }, NULL, 0 };
@@ -2186,6 +2198,7 @@ static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource 
     f.toast_show = toast_w && !rf_overlay_visible() && now_s() < toast_until;
     f.scan_top = top->valid && (top->format & 7) == 1 ? top->addr : 0;
     f.scan_bottom = bottom->valid && (bottom->format & 7) == 1 ? bottom->addr : 0;
+    if (!top_decoded) { gl_top_source = *top; f.decode_top = gl_decode_top; }
     vgl_frame(&f);
     g_vid_presented++;
     return 1;
@@ -2334,7 +2347,7 @@ static int present_wanted(void) {
 }
 
 int video_frame(void) {
-    test_mouse_frame(); test_pad_frame();
+    test_mouse_frame(); test_pad_frame(); test_exit_frame();
     {   /* PWR_TEST_STALL=<from s>,<every s>,<ms>: the main thread held that long now and then, from that run time on, as a
            controller scan after a Bluetooth reconnect held it (292 ms on 2026-11-19): the game's next frame then measures
            all of it */
@@ -2563,7 +2576,12 @@ int video_frame(void) {
     }
 
     ScreenSource top, bottom;
-    gsp_screens(&top, &bottom); decode_screen(&top, TOP_W, top_px);
+    gsp_screens(&top, &bottom);
+    /* the top screen's pixels from guest memory: with OpenGL only where they are shown (video_gl.c asks: the GPU has its own
+       copy to show in nearly every frame; a Switch's slow core decoded and uploaded all of it for nothing) */
+    static int tests = -1; if (tests < 0) tests = getenv("PWR_SEQ") || getenv("PWR_TESTPATTERN") || getenv("PWR_TOP_DECODE");
+    int top_decoded = 0;
+    if (!use_gl || tests) { decode_screen(&top, TOP_W, top_px); top_decoded = 1; }
     /* the bottom screen: from its scan-out copy's read-back when there is one (pica_vk.c, pica_gl.c: its guest copy is not
        made then) */
     {
@@ -2622,7 +2640,7 @@ int video_frame(void) {
     if (use_gl) {
         static int told; float d; int s;
         if (!told && rf_stereo(&d, &s)) { told = 1; fprintf(stderr, "video: stereoscopic 3D chosen, not shown: it needs Vulkan\n"); }
-        return gl_frame(dw, dh, &top, &bottom);
+        return gl_frame(dw, dh, &top, &bottom, top_decoded);
     }
 #endif
     {   /* HDR: the display's state when the settings open (Windows' "Use HDR" may have changed), the player's setting */
@@ -2927,11 +2945,19 @@ VkResult video_queue_submit(uint32_t n, const VkCommandBuffer *cbs, VkFence f) {
     return r;
 }
 
+#ifdef __SWITCH__
+/* The game ends, and the program with it: its graphics are not taken down. The driver waited without end for work the GX
+   worker had not sent yet, or that worker drew on without them (the Switch's error screen; 2026-12-22) */
+int g_video_left;
+#endif
 void video_shutdown(void) {
 #ifdef __SWITCH__
     if (handed_over) return;   /* (the game takes the window over) */
 #endif
     safe_end();
+#ifdef __SWITCH__
+    if (g_video_left) return;
+#endif
     if (dev) { queue_acquire(); vk_wait_device(dev); queue_release(); if (gpu_ok) rf_overlay_shutdown(); }
 #ifdef RF_OPENGL
     if (use_gl) vgl_shutdown();

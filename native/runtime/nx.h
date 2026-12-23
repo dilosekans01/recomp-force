@@ -8,6 +8,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +19,7 @@ extern "C" {
    the start's arguments, from user/switch-args.txt when the homebrew loader gave none and that file is there (a test:
    one argument a line, as the launcher's Play would give them; the file is removed once read). */
 void rf_nx_start(int *argc, char ***argv);
+void rf_nx_test_watch(void);   /* a test sent by the PC that hangs is ended (PWR_EXIT_AT) */
 /* The launcher's Play: the game's arguments (the program's name first), copied; main.c takes them once the launcher has
    closed (1; 0 when there was no Play) and runs the game with them */
 void rf_nx_play(int argc, const char *const *argv);
@@ -36,6 +38,9 @@ void rf_nx_clocks_restore(void);
    place above the stack. An address outside them is a crash, its address in the log. NULL when it cannot be done. */
 uint8_t *rf_nx_guest_memory(size_t *size);
 int rf_nx_guest_commit(uint32_t addr, size_t len);   /* 0 done (or there already), -1 no memory */
+size_t rf_nx_fread(void *dst, size_t n, FILE *f);        /* fread and fwrite for places that may be the 3DS's memory: */
+size_t rf_nx_fwrite(const void *src, size_t n, FILE *f); /* never handed to the system itself (nx.c) */
+void rf_nx_cores_start(void);   /* PWR_NX_CORES, PWR_NX_CORE3 (nx.c) */
 int rf_nx_guest_present(uint32_t addr);               /* 1 when memory is behind that address (reading it is safe) */
 /* The game's end: the clocks put back and the whole program ended at once, its threads with it (back to the HOME
    menu). Does not return. */

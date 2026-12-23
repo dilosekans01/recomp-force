@@ -4,7 +4,7 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL2, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(rf_native C CXX)
-set(RF_NATIVE_VERSION "0.0.3b")   # the launcher shows it; the native code's module.json records it
+set(RF_NATIVE_VERSION "0.0.3c")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(RF_UPDATE_REPO "gminustwo/recomp-force" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
@@ -209,7 +209,7 @@ endif()
 
 set(RF_NATIVE_SOURCES
   runtime/main.c runtime/kernel.c runtime/services.c runtime/sysdata.c runtime/ir.c runtime/uds.c runtime/uds_online.c runtime/netrelay.cpp runtime/cpu_speed.c runtime/fs.c runtime/dump.c runtime/gsp.c runtime/pica.c runtime/video.c
-  runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
+  runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c runtime/one_eye.c
   runtime/stubs.c runtime/interp.c runtime/interp_full.c runtime/dispatch.cpp runtime/state.c runtime/vk_push.c runtime/vk_rp.c runtime/vk_diag.c
   runtime/log.c
   runtime/rf/settings.cpp runtime/rf/patches.cpp runtime/rf/compositor.cpp runtime/rf/ff_screen.cpp runtime/rf/anark.cpp runtime/rf/anark_draw.cpp runtime/rf/ff_patches.cpp runtime/rf/ff_glyphs.cpp runtime/rf/cheats.cpp runtime/rf/gui_assets.cpp runtime/rf/gui_tree.cpp runtime/rf/camera_fov.cpp runtime/rf/draw_lists.cpp runtime/rf/minimap.cpp runtime/rf/glyphs.cpp
@@ -236,13 +236,15 @@ if (ANDROID)
 elseif (NINTENDO_SWITCH)
     # The Switch: recomp-force.nro, which Atmosphere's homebrew menu starts (runtime/nx.c: the user folder beside it,
     # the native code built on a PC for Android loaded as it is, the start again with other arguments for Play)
-    add_executable(recomp-force ${RF_NATIVE_SOURCES} runtime/nx.c)
+    add_executable(recomp-force ${RF_NATIVE_SOURCES} runtime/nx.c runtime/nx_malloc.c)
     target_compile_options(recomp-force PRIVATE -ffp-contract=off)
     # every thread may run on each of the program's cores (nx.c __wrap_pthread_create)
     # (--wrap=rename: over a file that is there, which the Switch's own refuses: nx.c __wrap_rename)
     target_link_options(recomp-force PRIVATE "LINKER:--wrap=pthread_create" "LINKER:--wrap=rename" "LINKER:--wrap=fchmod" "LINKER:--wrap=chmod")
     # OpenGL contexts that share their objects: devkitPro's EGL drops eglCreateContext's share_context (nx.c)
-    target_link_options(recomp-force PRIVATE "LINKER:--wrap=st_create_context")
+    target_link_options(recomp-force PRIVATE "LINKER:--wrap=nwindowDequeueBuffer,--wrap=nwindowQueueBuffer,--wrap=viOpenDisplay,--wrap=st_create_context")
+    # small memory blocks without the C library's lock (nx_malloc.c)
+    target_link_options(recomp-force PRIVATE "LINKER:--wrap=_malloc_r,--wrap=_free_r,--wrap=_calloc_r,--wrap=_realloc_r,--wrap=_memalign_r")
     # its RomFS: the open-source 3DS system data (externals/open_source_archives), romfs:/sysdata/ (sysdata.c)
     foreach(f bad_word_list.app.romfs shared_font.app.romfs)
         configure_file(${CMAKE_CURRENT_SOURCE_DIR}/../externals/open_source_archives/${f} ${CMAKE_BINARY_DIR}/romfs/sysdata/${f} COPYONLY)

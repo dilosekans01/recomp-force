@@ -178,11 +178,15 @@ static int is_flow(uint32_t op) { return op >= 0x20 && op < 0x2e; }
 /* the GLSL before main(): uniforms, the attribute fetch, PICA arithmetic. gl_clip_z: for OpenGL (pica_vsgen_glsl), the
    body of its CLIP_Z(z, w) (pica.vert) */
 static const char *gl_clip_z;
+/* pica_gl.c's separable programs (the Switch, its vertex shaders on the GPU): the outputs at their locations, as Vulkan's,
+   for the fragment programs they are paired with */
+int pica_vsgen_gl_sso;
 static void emit_header(void) {
     if (gl_clip_z)
-        emit("#version 330 core\n#define CLIP_Z(z, w) %s\n#define gl_VertexIndex gl_VertexID\n"
+        emit("#version 330 core\n%s#define CLIP_Z(z, w) %s\n#define gl_VertexIndex gl_VertexID\n"
              "layout(std140) uniform VsDraw { vec4 c[96]; uvec4 ib; uvec4 iu; uvec4 perm; uvec4 omap[2]; uvec4 fa[12]; vec4 fdef[12]; vec4 xf; } d;\n"
-             "uniform usamplerBuffer raw_buf;\n#define RAW(i) texelFetch(raw_buf, int(i) + int(d.perm.w)).r\n", gl_clip_z);
+             "uniform usamplerBuffer raw_buf;\n#define RAW(i) texelFetch(raw_buf, int(i) + int(d.perm.w)).r\n",
+             pica_vsgen_gl_sso ? "#extension GL_ARB_separate_shader_objects : require\n" : "", gl_clip_z);
     else
         emit("#version 450\n"
              "layout(set = 0, binding = 5, std140) uniform VsDraw { vec4 c[96]; uvec4 ib; uvec4 iu; uvec4 perm; uvec4 omap[2]; uvec4 fa[12]; vec4 fdef[12]; vec4 xf; } d;\n"
@@ -200,7 +204,7 @@ static void emit_header(void) {
          "  }\n"
          "  return v;\n"
          "}\n");
-    if (gl_clip_z) emit("out vec4 v_col; out vec4 v_uv01; out vec3 v_uv2tw; out vec4 v_quat; out vec3 v_view;\n");
+    if (gl_clip_z && !pica_vsgen_gl_sso) emit("out vec4 v_col; out vec4 v_uv01; out vec3 v_uv2tw; out vec4 v_quat; out vec3 v_view;\n");
     else emit("layout(location = 0) out vec4 v_col; layout(location = 1) out vec4 v_uv01; layout(location = 2) out vec3 v_uv2tw;\n"
               "layout(location = 3) out vec4 v_quat; layout(location = 4) out vec3 v_view;\n");
     emit("float pmul(float a, float b) { return (a == 0.0 || b == 0.0) ? 0.0 : a * b; }\n"
@@ -556,13 +560,28 @@ static void vs_enqueue(VkDevice dev, uint64_t key, const char *glsl, size_t len)
 
 static uint32_t prog_hash_version = UINT32_MAX; static uint64_t prog_hash;
 static uint64_t mix(uint64_t h, uint64_t v) { h ^= v; h *= 0x100000001B3ull; h ^= h >> 31; return h; }
+/* The program's hash for the key: one word after another, 4224 of them, and the saved shaders' keys are made of it
+   (pwr_shaders.bin), so it stays as it is. The game goes back and forth between a few dozen programs, so each one's is
+   kept, found again by a hash that takes four words' lanes at once. */
+static uint64_t program_hash(void) {
+    static struct { uint64_t quick, hash; } known[256];
+    uint64_t l[4] = { 0x9E3779B97F4A7C15ull, 0xC2B2AE3D27D4EB4Full, 0x165667B19E3779F9ull, 0x27D4EB2F165667C5ull };
+    for (int i = 0; i < 4096 + 128; i += 8)
+        for (int k = 0; k < 4; k++) { uint64_t v; memcpy(&v, &pica_vs_prog[i + 2 * k], 8); l[k] = (l[k] ^ v) * 0x100000001B3ull; l[k] ^= l[k] >> 29; }
+    uint64_t q = mix(mix(mix(l[0], l[1]), l[2]), l[3]); if (!q) q = 1;   /* (0: an empty slot) */
+    const unsigned at = (unsigned)(q >> 20) & 255;
+    if (known[at].quick != q) {
+        uint64_t h = 0xcbf29ce484222325ull;
+        for (int i = 0; i < 4096 + 128; i++) h = mix(h, pica_vs_prog[i]);
+        known[at].quick = q; known[at].hash = h;
+    }
+    return known[at].hash;
+}
 
 /* the translation's key for the current registers: the program, swizzles, entry point, permutation and output map */
 uint64_t pica_vsgen_key(void) {
     if (prog_hash_version != pica_vs_version) {
-        uint64_t h = 0xcbf29ce484222325ull;
-        for (int i = 0; i < 4096 + 128; i++) h = mix(h, pica_vs_prog[i]);
-        prog_hash = h; prog_hash_version = pica_vs_version;
+        prog_hash = program_hash(); prog_hash_version = pica_vs_version;
     }
     uint64_t key = mix(mix(mix(mix(mix(prog_hash, R(0x2BA) & 0xffff), R(0x2BB)), R(0x2BC)), R(0x2BD)), (uint32_t)(pica_num_attrs() - 1) | (R(0x04F) & 7) << 8);
     for (int i = 0; i < 7; i++) key = mix(key, R(0x050 + i));

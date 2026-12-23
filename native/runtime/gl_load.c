@@ -46,10 +46,13 @@ int rf_gl_has(const char *ext) {
     return 0;
 }
 
-GLuint rf_gl_shader(const char *name, GLenum type, const char *header, const char *src) {
+/* loc: the varyings at their locations (VARYING(n), as Vulkan's), for separable programs (pica_gl.c: their stages are
+   matched by location); else by name */
+static GLuint gl_shader(const char *name, GLenum type, const char *header, const char *src, int loc) {
     const char *body = strchr(src, '\n');   /* past the source's #version line */
     body = body ? body + 1 : src;
-    const char *parts[3] = { header, "\n#define VARYING(n)\n#define gl_VertexIndex gl_VertexID\n#line 2\n", body };
+    const char *parts[3] = { header, loc ? "\n#define VARYING(n) layout(location = n)\n#define gl_VertexIndex gl_VertexID\n#line 2\n"
+                                         : "\n#define VARYING(n)\n#define gl_VertexIndex gl_VertexID\n#line 2\n", body };
     GLuint s = glCreateShader(type);
     if (header) glShaderSource(s, 3, parts, NULL);
     else glShaderSource(s, 1, &src, NULL);
@@ -62,11 +65,20 @@ GLuint rf_gl_shader(const char *name, GLenum type, const char *header, const cha
     }
     return s;
 }
+GLuint rf_gl_shader(const char *name, GLenum type, const char *header, const char *src) { return gl_shader(name, type, header, src, 0); }
+GLuint rf_gl_shader_loc(const char *name, GLenum type, const char *header, const char *src) { return gl_shader(name, type, header, src, 1); }
 
 GLuint rf_gl_link(const char *name, GLuint vs, GLuint fs) {
     GLuint p = glCreateProgram();
     glAttachShader(p, vs); glAttachShader(p, fs);
+#ifdef __SWITCH__
+    /* without OpenGL's lock, as the compile thread's links (pica_gl.c): the renderer's generic programs held it 3.3 s each at
+       the start, and the presenter could not draw the shader meter meanwhile. PWR_GL_LINK_LOCKED=1: held. */
+    static int locked = -1; if (locked < 0) locked = getenv("PWR_GL_LINK_LOCKED") != NULL;
+    if (locked) glLinkProgram(p); else (rf_glLinkProgram)(p);
+#else
     glLinkProgram(p);
+#endif
     GLint ok = 0; glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[2048] = ""; glGetProgramInfoLog(p, sizeof log, NULL, log);

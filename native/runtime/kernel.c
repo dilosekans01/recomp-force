@@ -339,15 +339,16 @@ void k_add_region(uint32_t base, uint32_t size, uint32_t perm, uint32_t state) {
 #endif
     for (int i = 0; i < nregions; i++)          /* grow an allocation that continues one */
         if (regions[i].base + regions[i].size == base && regions[i].state == state && regions[i].perm == perm) { regions[i].size += size; return; }
-    if (nregions < MAX_REGIONS) regions[nregions++] = (Region){ base, size, perm, state };
+    if (nregions < MAX_REGIONS) { regions[nregions] = (Region){ base, size, perm, state }; __atomic_store_n(&nregions, nregions + 1, __ATOMIC_RELEASE); }   /* (k_region_state reads them without the lock) */
 }
 /* the map for Samus Returns' cheats (rf/cheats.cpp): a region's state at an address (0: none), the regions */
 uint32_t k_region_state(uint32_t addr) {
-    uint32_t st = 0;
-    pthread_mutex_lock(&K);
-    for (int i = 0; i < nregions; i++) if (addr >= regions[i].base && addr - regions[i].base < regions[i].size) { st = regions[i].state; break; }
-    pthread_mutex_unlock(&K);
-    return st;
+    /* without the kernel's lock: regions only grow and are only added (a state load changes them with everything stopped).
+       The HUD's and menus' reader asks for every pointer it follows, on the GX worker (1.6% of a Switch's, waiting for the
+       lock: 2026-12-22) */
+    const int n = __atomic_load_n(&nregions, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) if (addr >= regions[i].base && addr - regions[i].base < __atomic_load_n(&regions[i].size, __ATOMIC_RELAXED)) return regions[i].state;
+    return 0;
 }
 int k_region_list(uint32_t *base, uint32_t *size, uint32_t *state, int max) {
     pthread_mutex_lock(&K);

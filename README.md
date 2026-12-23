@@ -158,8 +158,9 @@ A / Cross accepts and B / Circle goes back; the **Nintendo menu layout** option 
 
 ### On Switch (homebrew)
 
-**Very experimental:** it has only been run in an emulator so far, never on a real Switch, and it ran below full speed
-there. It needs a Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu from.
+**Experimental:** on a first-model Switch, in the hand, missions ran at 47 to 50 FPS with the 60 FPS setting, the main
+menu at 41 and Blast Ball at 31 (2x resolution). It needs a Switch that already runs Atmosphère and the homebrew menu,
+and a game to start the menu from.
 
 1. Unzip `recomp-force-<version>-switch.zip` to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
 2. On a PC, with your game file chosen: Game tab, **Build for Android** (a few minutes). The Switch runs the same code.
@@ -168,9 +169,11 @@ there. It needs a Switch that already runs Atmosphère and the homebrew menu, an
 4. Hold **R** while starting any game, until the homebrew menu opens, and choose Recomp Force there. Started from the
    album, the homebrew menu has too little memory for it.
 
-The first start takes a while (it compiles its shaders). It starts at 30 FPS and 2x resolution; the Display tab changes
-both. Restart and Quit go back to the HOME menu. It has no online rooms, in-app updates or bug report form: for a new
-version, copy the new `.nro` over the old one. Local play with others on the same network is there, but untested.
+The first start takes a while (it compiles its shaders). It starts at 30 FPS and 2x resolution; the Display tab
+changes both. The game runs the graphics chip at its safe rate for the battery (460 MHz on the first Switch models,
+614 on later ones) and faster while it charges; docked, the system's own rates stay. Restart and Quit go back to the
+HOME menu. It has no online rooms, in-app updates or bug report form: for a new version, copy the new `.nro` over the
+old one. Local play with others on the same network is there, but untested.
 
 ## Your files
 

@@ -242,6 +242,23 @@ uint64_t prof_ns(void) {
     if (!prof_on) return 0;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
 }
+/* The same for the measurements every draw makes (GX thread only): on Windows the system's clock costs about 25 ns a
+   look, some 2000 times a frame. The processor's own counter, its rate measured against that clock over the first 50 ms
+   and more; the clock itself until then and elsewhere (Linux and Android read it without a system call). */
+#if defined(_WIN32) && defined(__x86_64__)
+#include <x86intrin.h>
+static uint64_t prof_quick(void) {
+    static uint64_t tsc0, ns0; static double rate;
+    const uint64_t tsc = __rdtsc();
+    if (rate > 0) return ns0 + (uint64_t)((double)(tsc - tsc0) * rate);
+    const uint64_t ns = prof_ns();
+    if (!tsc0) { tsc0 = tsc; ns0 = ns; }
+    else if (ns - ns0 > 50000000 && tsc > tsc0) rate = (double)(ns - ns0) / (double)(tsc - tsc0);
+    return ns;
+}
+#else
+static uint64_t prof_quick(void) { return prof_ns(); }
+#endif
 static uint64_t hash_mem_(uint32_t addr, uint32_t size);
 static uint64_t hash_mem(uint32_t addr, uint32_t size) { uint64_t t0 = prof_ns(), h = hash_mem_(addr, size); g_prof_hash_ns += prof_ns() - t0; return h; }
 static uint64_t hash_mem_(uint32_t addr, uint32_t size) {
@@ -443,9 +460,11 @@ static void decode_px(const Surf *s, const uint8_t *p, uint8_t *o) {
     }
 }
 
-/* GX MemoryFill over exactly a known target: the next batch clears the image on the GPU instead of uploading */
-void pica_vk_filled(uint32_t start, uint32_t end) {
-    GL_FWD_VOID(pica_gl_filled(start, end));
+/* GX MemoryFill over exactly a known target: the next batch clears the image on the GPU instead of uploading. Its bytes
+   are the fill's value (width bytes from start, little-endian), so their hash is made from that only when a check needs
+   it (surf_fill_hash, #37): the scene's targets are filled every frame and mostly written back before any check. */
+void pica_vk_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width) {
+    GL_FWD_VOID(pica_gl_filled(start, end, value, width));
     if (state != 1) return;
     if (vtrace) fprintf(stderr, "vk: fill %08x-%08x\n", start, end);
     for (int i = 0; i < nsurf; i++) {
@@ -970,6 +989,7 @@ static CopyAlias *alias_take(uint32_t out, uint32_t span, const CopyAlias *keep)
 }
 
 /* gsp.c: a GX operation overwrites these bytes: the GPU-only textures wholly inside need never get their bytes */
+void pica_vk_covered(uint32_t start, uint32_t end, int nobody) { GL_FWD_VOID(pica_gl_covered(start, end, nobody)); (void)start; (void)end; (void)nobody; }
 void pica_vk_alias_discard(uint32_t start, uint32_t end) {
     GL_FWD_VOID(pica_gl_alias_discard(start, end));
     if (state != 1) return;
@@ -1766,7 +1786,7 @@ static int rt_inside(const Surf *s, uint32_t addr, uint32_t w, uint32_t h, int f
            addr + w * h * 4 <= s->addr + surf_size(s);
 }
 static VkImageView tex_get_(int unit, int *full);
-static VkImageView tex_get(int unit, int *full) { uint64_t t0 = prof_ns(); VkImageView v = tex_get_(unit, full); g_prof_tex_ns += prof_ns() - t0; return v; }
+static VkImageView tex_get(int unit, int *full) { uint64_t t0 = prof_quick(); VkImageView v = tex_get_(unit, full); g_prof_tex_ns += prof_quick() - t0; return v; }
 static VkImageView tex_get_(int unit, int *full) {
     tex_lod_extra[unit] = 0; tex_packed[unit] = 0;
     static const int dimr[3] = { 0x082, 0x092, 0x09A }, addrr[3] = { 0x085, 0x095, 0x09D }, fmtr[3] = { 0x08E, 0x096, 0x09E };
@@ -2001,7 +2021,17 @@ static VkPipelineCache pcache; static atomic_int pcache_dirty; static double pca
 static int pq[PQ_N], pq_head, pq_tail; static pthread_mutex_t pq_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t pq_cond = PTHREAD_COND_INITIALIZER;
 static atomic_int pipes_pending;
 int pica_vk_npipes(void) { GL_FWD(pica_gl_programs()); return npipes; }
-static uint32_t pkey_hash(const PKey *k) { const uint8_t *b = (const uint8_t *)k; uint32_t h = 2166136261u; for (size_t i = 0; i < sizeof *k; i++) h = (h ^ b[i]) * 16777619u; return h; }
+/* (twice a draw: two lanes of eight bytes at a time, not one byte after another) */
+static uint32_t pkey_hash(const PKey *k) {
+    _Static_assert(sizeof(PKey) % 16 == 0, "pkey_hash reads 16 bytes at a time");
+    uint64_t a = 0x9E3779B97F4A7C15ull, b = 0xC2B2AE3D27D4EB4Full;
+    for (size_t i = 0; i < sizeof *k; i += 16) {
+        uint64_t v[2]; memcpy(v, (const uint8_t *)k + i, 16);
+        a = (a ^ v[0]) * 0x100000001B3ull; a ^= a >> 29; b = (b ^ v[1]) * 0x100000001B3ull; b ^= b >> 29;
+    }
+    a = (a ^ (b * 0x9E3779B97F4A7C15ull)) * 0x100000001B3ull;
+    return (uint32_t)(a ^ (a >> 32));
+}
 static VkBlendFactor bf(uint32_t f) {
     static const VkBlendFactor t[15] = { VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
         VK_BLEND_FACTOR_DST_COLOR, VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
@@ -2338,12 +2368,26 @@ void k_sleep_ns(int64_t ns);   /* (kernel.c) */
 static int preload_wait = 1; static atomic_int preload_done, preload_all;
 void pica_vk_preload_wait(int on) { preload_wait = on; }
 int pica_vk_preload_progress(int *done, int *all) {   /* (while the game waits for them, after its first second) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preload_progress(done, all);   /* (the OpenGL renderer's: pica_gl.c) */
+#endif
     const int n = atomic_load(&preload_all);
     if (!n || now_ms() - preload_t0 < 1000.0) return 0;
     *done = atomic_load(&preload_done); *all = n;
     return 1;
 }
-int pica_vk_preloading(void) { return atomic_load(&preload_all) != 0; }   /* (main.c's watchdog: slow, not stuck) */
+int pica_vk_preloading(void) {   /* (main.c's watchdog: slow, not stuck) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preloading();
+#endif
+    return atomic_load(&preload_all) != 0;
+}
+int pica_vk_preload_each_start(void) {   /* (the overlay's words under the meter) */
+#ifdef RF_OPENGL
+    if (video_gl()) return pica_gl_preload_each_start();
+#endif
+    return 0;
+}
 static void *preload_worker_first(void *arg) {   /* (Precompile shaders: before the game draws) */
     (void)arg;
     static int delay = -1;
@@ -2458,9 +2502,11 @@ static int pipe_threads(void) {
 
 /* the pipe for k, created now (sync) or queued for the worker (urgent: ahead of the others); NULL when the table is full */
 static Pipe *pipe_get(const PKey *k, int sync, int urgent) {
+    static Pipe *last;   /* a draw asks twice (pipe_usable, pipeline_for), and the next draw is often alike (GX thread only) */
+    if (last && !memcmp(&last->k, k, sizeof *k)) { last->used = ++use_clock; return last; }
     uint32_t hs = pkey_hash(k) & (2 * MAX_PIPES - 1), j;
     for (j = hs; pipe_hash[j]; j = (j + 1) & (2 * MAX_PIPES - 1))
-        if (!memcmp(&pipes[pipe_hash[j] - 1].k, k, sizeof *k)) { Pipe *e = &pipes[pipe_hash[j] - 1]; e->used = ++use_clock; return e; }
+        if (!memcmp(&pipes[pipe_hash[j] - 1].k, k, sizeof *k)) { Pipe *e = &pipes[pipe_hash[j] - 1]; e->used = ++use_clock; return last = e; }
     if (npipes >= MAX_PIPES) {
         static int told; if (!told) { told = 1; fprintf(stderr, "pica_vk: the pipeline table is full (%d): new effects draw with their generic pipeline\n", MAX_PIPES); }
         return NULL;
@@ -3515,7 +3561,7 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
 void pica_vk_draw(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
                   const uint32_t *slots, uint32_t n, int topo) {
     GL_FWD_VOID(pica_gl_draw(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo));
-    uint64_t t0 = prof_ns(); pica_vk_draw_(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo); g_prof_draw_ns += prof_ns() - t0;
+    uint64_t t0 = prof_quick(); pica_vk_draw_(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo); g_prof_draw_ns += prof_quick() - t0;
 }
 static float world_zrow[2]; static int world_zrow_ok;   /* Federation Force: the world camera's depth row (c2.z, c2.w), from its full-view draws */
 static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
@@ -3580,7 +3626,7 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         VkShaderModule vsm = vs_mod;
         if (gpu) {   /* the translated shader once it and its pipeline are ready (both are built in the background), the
                         interpreter until then: a new effect never waits for its shaders */
-            double t0 = now_ms(); VkShaderModule g = pica_vsgen_module(dev); double dt = now_ms() - t0;
+            uint64_t t0 = prof_quick(); VkShaderModule g = pica_vsgen_module(dev); double dt = (double)(prof_quick() - t0) / 1e6;
             if (dt > 0.5) { bs.vs_ms += dt; bs.vss++; }
             static int sync_pipes = -1; if (sync_pipes < 0) sync_pipes = getenv("PWR_VK_SYNC_PIPES") != NULL;
             vsm = vsi_mod;

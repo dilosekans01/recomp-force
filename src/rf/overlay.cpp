@@ -999,6 +999,7 @@ void Overlay::Shutdown() {
 /// While the game waits for its saved shaders (Precompile shaders: native/runtime/pica_vk.c, once a start has taken a second), how
 /// far it is, in Federation Force's own box
 extern "C" int pica_vk_preload_progress(int* done, int* all);
+extern "C" int pica_vk_preload_each_start(void);   // (OpenGL without kept programs, the Switch: at each start)
 static void DrawShaderBuild(float scale, float width, float height) {
     int done = 0, all = 0;
     if (!pica_vk_preload_progress(&done, &all) || all <= 0) return;
@@ -1026,7 +1027,9 @@ static void DrawShaderBuild(float scale, float width, float height) {
     if (part > 0.f) draw->AddRectFilled(ba, {ba.x + std::max(bar, (bb.x - ba.x) * part), bb.y}, Theme::Cyan, bar * .5f);
     draw->AddRect(ba, bb, Theme::Fade(Theme::Cyan, .55f), bar * .5f, 0, std::max(1.f, scale));
     y += bar + 10.f * scale;
-    centered(font, small, y, Theme::TextDim, "Long only the first time after an update or a driver update.");
+    centered(font, small, y, Theme::TextDim,
+             pica_vk_preload_each_start() ? "At each start: this graphics driver cannot keep built shaders."
+                                          : "Long only the first time after an update or a driver update.");
     centered(font, small, y + small + 2.f * scale, Theme::TextDim, "The game starts as soon as this is done.");
 }
 

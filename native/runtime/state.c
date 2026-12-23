@@ -232,6 +232,11 @@ void rf_state_quick_save(void) {
 
 /* the settings overlay's Quick load */
 void rf_state_quick_load(void) {
+    {   /* not while the renderer makes its saved shaders, before the game's first draw: the GX worker does nothing else until
+           then, and a state loaded over its waiting command never went on (2026-12-22) */
+        extern int pica_vk_preload_progress(int *done, int *all); int done, all;
+        if (pica_vk_preload_progress(&done, &all)) { say("Preparing the shaders: try again in a moment"); return; }
+    }
     save_wait();   /* a save still being written goes first */
     char path[1100]; quick_path(path, sizeof path);
     FILE *f = fopen(path, "rb");
@@ -255,7 +260,9 @@ void rf_state_quick_load(void) {
     }
     fclose(f);
     if (!ok) { free(data); say("The quick save could not be read"); return; }
-    if (h.code_hash != g_code_hash) { free(data); say("Not loaded: the quick save is from other game files or mods"); return; }
+    if (h.code_hash != g_code_hash) {
+        fprintf(stderr, "state: the save's game code is %016llx, this session's %016llx\n", (unsigned long long)h.code_hash, (unsigned long long)g_code_hash);
+        free(data); say("Not loaded: the quick save is from other game files or mods"); return; }
     SRd mem, kern, serv, gsp, pica, dsp, fs, objs;
     if (find_section(data, n, "MEM ", &mem) || find_section(data, n, "KERN", &kern) || find_section(data, n, "SERV", &serv) ||
         find_section(data, n, "GSP ", &gsp) || find_section(data, n, "PICA", &pica) || find_section(data, n, "DSP ", &dsp) ||
