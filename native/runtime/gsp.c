@@ -154,11 +154,44 @@ static void stereo_slider(void) {
 /* PWR_GX_HAZARD=1 (a test, slow): does the game write into memory a frame's drawing read, after that drawing was done and
    before its next frame starts? Each range the GX commands read (lists, vertices, indices, textures) is hashed when it is
    read and again when the VBlank takes the frame's picture; every 600 frames, and at each of the first changes, a line.
-   =2: again when the game queues its next frame's first command: what it prepares by then may run beside the drawing too */
+   =2: again when the game queues its next frame's first command: what it prepares by then may run beside the drawing too.
+   =3 (the Switch, where the game is told of its commands ahead): of what the last frame read, what has changed between the
+   moment the game was told and the GX thread's read, that is, what was really drawn from memory written too early */
 static struct { uint32_t addr, size; uint64_t hash; const char *what; } *hz; static unsigned hz_n; static int hz_on = -1, hz_closed;
 #define HZ_MAX 60000
 static uint64_t hz_hash(uint32_t a, uint32_t n) { uint64_t h = 0xcbf29ce484222325ull, v; for (; n >= 8; n -= 8, a += 8) { memcpy(&v, g_mem + a, 8); h = (h ^ v) * 0x100000001B3ull; h ^= h >> 31; } for (; n; n--, a++) h = (h ^ g_mem[a]) * 0x100000001B3ull; return h; }
+static int hz3 = -1; static pthread_mutex_t hz3_m = PTHREAD_MUTEX_INITIALIZER;
+static struct Hz3 { uint32_t addr, size; uint64_t hash; } *hz3_l[2]; static unsigned hz3_n[2], hz3_cur, hz3_frames, hz3_bad_frames, hz3_told, hz3_checked, hz3_took; static int hz3_bad;
+static uint32_t hz3_at[2][65536];   /* (a range's place in the list + 1) */
+static uint32_t hz3_find(int l, uint32_t a, uint32_t n) { uint32_t s = (a * 2654435761u ^ n * 40503u) >> 16; for (; hz3_at[l][s]; s = (s + 1) & 65535) { const struct Hz3 *h = &hz3_l[l][hz3_at[l][s] - 1]; if (h->addr == a && h->size == n) break; } return s; }
+static int hz3_mode(void) { if (hz3 < 0) { const char *e = getenv("PWR_GX_HAZARD"); hz3 = e && atoi(e) == 3 && (hz3_l[0] = malloc(HZ_MAX / 2 * sizeof **hz3_l)) && (hz3_l[1] = malloc(HZ_MAX / 2 * sizeof **hz3_l)); } return hz3; }
+static void hz3_frame(void) {   /* a frame's first command, the last one drawn */
+    pthread_mutex_lock(&hz3_m);
+    hz3_cur ^= 1; hz3_n[hz3_cur] = 0; memset(hz3_at[hz3_cur], 0, sizeof hz3_at[0]);
+    hz3_bad_frames += hz3_bad != 0; hz3_bad = 0;
+    if (++hz3_frames % 200 == 0) fprintf(stderr, "hazard: %u frames told ahead or not, %u ranges compared (told %u times), %u frames drew from memory written after the game was told\n", hz3_frames, hz3_checked, hz3_took, hz3_bad_frames);
+    pthread_mutex_unlock(&hz3_m);
+}
+static void hz3_tell(void) {   /* the game about to be told: what the last frame read, as it is now */
+    pthread_mutex_lock(&hz3_m);
+    const int l = hz3_cur ^ 1; for (unsigned i = 0; i < hz3_n[l]; i++) hz3_l[l][i].hash = hz_hash(hz3_l[l][i].addr, hz3_l[l][i].size) | 1;
+    hz3_took++;
+    pthread_mutex_unlock(&hz3_m);
+}
+static void hz3_note(uint32_t addr, uint32_t size, const char *what) {   /* the GX thread, about to read it */
+    if (!size || (addr >= 0x1F000000u && addr < 0x1F600000u)) return;
+    pthread_mutex_lock(&hz3_m);
+    const int c = hz3_cur; uint32_t s = hz3_find(c, addr, size);
+    if (!hz3_at[c][s] && hz3_n[c] < HZ_MAX / 2) { hz3_l[c][hz3_n[c]].addr = addr; hz3_l[c][hz3_n[c]].size = size; hz3_l[c][hz3_n[c]].hash = 0; hz3_at[c][s] = ++hz3_n[c]; }
+    s = hz3_find(c ^ 1, addr, size);
+    if (hz3_at[c ^ 1][s]) {
+        const uint64_t was = hz3_l[c ^ 1][hz3_at[c ^ 1][s] - 1].hash;
+        if (was) { hz3_checked++; if (was != (hz_hash(addr, size) | 1)) { hz3_bad++; if (hz3_told < 80) { hz3_told++; fprintf(stderr, "hazard: frame %u: %s at %08x, %u bytes, drawn after the game wrote it again\n", hz3_frames, what, addr, size); } } }
+    }
+    pthread_mutex_unlock(&hz3_m);
+}
 void gsp_hazard_note(uint32_t addr, uint32_t size, const char *what) {
+    if (hz3_mode()) { hz3_note(addr, size, what); return; }
     if (hz_on < 0) { const char *e = getenv("PWR_GX_HAZARD"); hz_on = !e ? 0 : atoi(e) > 1 ? 2 : 1; if (hz_on) hz = malloc(HZ_MAX * sizeof *hz); }
     if (hz_on <= 0 || !hz || !size || hz_n >= HZ_MAX) return;
     if (addr >= 0x1F000000u && addr < 0x1F600000u) return;   /* (VRAM: the GX commands themselves write it, in their order) */
@@ -564,12 +597,14 @@ static int pop_gx(uint32_t w[8], int qs[2]) {
 #ifdef __SWITCH__
 /* under G, TriggerCmdReqQueue: the queued commands taken over, the game told of each. 1: all of them */
 static int ahead_take(void) {
-    static int want = -1; if (want < 0) { const char *e = getenv("PWR_GX_AHEAD"); want = (!e || atoi(e)) && getenv("PWR_GX_HAZARD") == NULL && video_gl(); }
+    static int want = -1; if (want < 0) { const char *e = getenv("PWR_GX_AHEAD"); want = (!e || atoi(e)) && (getenv("PWR_GX_HAZARD") == NULL || hz3_mode()) && video_gl(); }
     if (!want) return 0;
     if (!gx_since_swap && !gx_busy && ahead_r == ahead_w) {   /* a frame's first */
         ahead_on = gxs_now() >= ahead_not_before; ahead_frames[ahead_on]++;
+        if (hz3 > 0) hz3_frame();
     }
     if (!ahead_on) return 0;
+    if (hz3 > 0) hz3_tell();
     uint32_t w[8]; int qs[2];
     while (ahead_w - ahead_r < AHEAD_MAX && pop_queue(w, qs)) {
         const uint32_t op = w[0] & 0xff; const unsigned i = ahead_w % AHEAD_MAX;
@@ -704,7 +739,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         for (uint32_t i = 0; ll && i + 4 <= w[2]; i += 4) h0 = h0 * 1000003u + rd32(w[1] + i);
         k_ev(0x12, w[1], w[2] | (snap ? 0x80000000u : 0));
         { void pica_run_buf_timed(const uint8_t *buf, uint32_t va, uint32_t size); pica_run_buf_timed(snap ? snap : g_mem + w[1], w[1], w[2]); }
-        gsp_hazard_note(w[1], w[2], "a command list");
+        if (!snap || !hz3_mode()) gsp_hazard_note(w[1], w[2], "a command list");   /* (its copy: drawn from that) */
         irq = GSP_IRQ_P3D;
         for (uint32_t i = 0; ll && i + 4 <= w[2]; i += 4) h1 = h1 * 1000003u + rd32(w[1] + i);
         if (ll) { uint32_t d = 0; for (int t = 0; t < nthreads; t++) d += rd8(sh() + 0x801u + 0x200u * (uint32_t)t);

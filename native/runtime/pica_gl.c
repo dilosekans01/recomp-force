@@ -1285,6 +1285,41 @@ static void setup_program(GLuint p) {
     static const char *const units[7] = { "tex0", "tex1", "tex2", "lut", "prog_buf", "attr_buf", "raw_buf" };
     for (int i = 0; i < 7; i++) { GLint loc = glGetUniformLocation(p, units[i]); if (loc >= 0) glUniform1i(loc, i); }
 }
+/* whether a combiner stage of this configuration reads the lighting's result (sources 1 and 2, in the operands its function
+   uses). The games leave the lighting on for most of what does not: full-screen effects, copies, the interface. The driver
+   on the Switch (Mesa 20.1) computed it all the same: 17.6 ms of the GPU a frame at 460 MHz in Samus Returns' play, half of
+   it for nothing (2026-12-22, measured on the console). */
+static int sc_lit(const uint32_t *sc) {
+    static const uint8_t reads[16] = { 1, 3, 3, 3, 7, 3, 3, 3, 7, 7, 1, 1, 1, 1, 1, 1 };   /* comb3's operands, a bit each */
+    for (int i = 0; i < 6; i++) {
+        const uint32_t src = sc[1 + i], rgb = sc[13 + i] & 15, a = sc[13 + i] >> 16 & 15;
+        const uint32_t used = reads[rgb] | (rgb == 7 ? 0u : a == 6 || a == 7 ? 1u : reads[a]) << 4;   /* (function 7 writes the alpha too) */
+        for (int k = 0; k < 7; k++) {
+            if (!(used >> k & 1)) continue;
+            uint32_t s = src >> 4 * k & 15;
+            if (!i && s == 15) s = src >> (k < 4 ? 8 : 24) & 15;   /* (the first stage's Previous: its third source) */
+            if (s == 1 || s == 2) return 1;
+        }
+    }
+    return 0;
+}
+static void sc_trim(uint32_t *sc) {
+    static int off = -1; if (off < 0) off = getenv("PWR_GL_ALL_LIGHTING") != NULL;   /* (a test: as before) */
+    if (sc[0] && sc[28] && !off && !sc_lit(sc)) { sc[28] = 0; memset(&sc[30], 0, 8 * sizeof *sc); }
+}
+/* The tables of a highlight that is black for every light of the draw (0x140 + 0x10 * light: the first, by table D0; + 1:
+   the second, by D1 and the reflection's three) turned off: multiplied by black, they give nothing. 95 of 100 lights in
+   Federation Force's missions have a black first highlight (2026-12-22), each pixel up to 8 lights. */
+static void sc_black(uint32_t *sc) {
+    static int off = -1; if (off < 0) off = getenv("PWR_GL_ALL_LIGHTING") != NULL;
+    if (off) return;
+    uint32_t c0 = 0, c1 = 0;
+    for (uint32_t li = 0; li <= sc[32]; li++) { const uint32_t b = 0x140 + 0x10 * (sc[33] >> 4 * li & 7); c0 |= R(b); c1 |= R(b + 1); }
+    uint32_t nib = 0;
+    if (!(c0 & 0x0FF3FCFF)) { sc[31] |= 1u << 16; nib |= 0xFu; }
+    if (!(c1 & 0x0FF3FCFF)) { sc[31] |= 1u << 17 | 7u << 20; nib |= 0xFFF00F0u; }
+    for (int i = 34; i <= 36; i++) sc[i] &= ~nib;
+}
 /* the configuration pica.frag is specialized for (pica_vk.c draw_pkey's sc) */
 static void draw_sc(uint32_t *sc) {
     static const int tb[6] = { 0x0C0, 0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8 };
@@ -1293,6 +1328,8 @@ static void draw_sc(uint32_t *sc) {
     sc[25] = R(0x0E0) & 0x1FF07; sc[26] = R(0x104) & 0x71; sc[27] = pica_sc_texen();
     sc[28] = (R(0x08F) & 1) && !(R(0x1C6) & 1); sc[29] = R(0x06D) & 1;
     if (sc[28]) pica_sc_light(&sc[30]); else memset(&sc[30], 0, 8 * sizeof *sc);   /* the material's lighting setup (#37) */
+    sc_trim(sc);
+    if (sc[28]) sc_black(sc);
 }
 static uint64_t spec_key(const uint32_t *sc, int nd) {
     uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)nd;
@@ -1500,6 +1537,7 @@ static void cache_load(void) {
         if (kind == VS_GEN) { const int g = gen_find(vkey, NULL, 0); if (g < 0) { free(bin); continue; } vs = VS_GEN + (uint32_t)g; }
         else if (kind != VS_CPU && kind != VS_INTERP) { free(bin); continue; }
         if ((kind == VS_CPU) == (gpu_vs != 0)) { free(bin); continue; }   /* the other mode's: left out (and out of the next save) */
+        if (spec) { sc_trim(sc); fs = spec_key(sc, (int)nd & 1); }   /* (lists saved before sc_trim) */
         const int j = prog_find(vs, fs, (int)nd & 1, spec ? sc : NULL, 1);
         if (j < 0 || j != atomic_load(&nprog) - 1) { free(bin); continue; }
         Prog *p = &progs[j];
