@@ -562,6 +562,33 @@ constexpr Download Downloads[] = {
 constexpr const char* ZigArchive = "zig.tar.xz";
 #endif
 
+// ziglang.org can be slow (about 100-150 KB/s here, so 92 MB takes 10 minutes). Zig's community
+// mirrors (https://ziglang.org/download/community-mirrors.txt) carry the same archives: try the
+// fast ones first, then the official URL. The SHA-256 check makes any mirror safe.
+std::vector<std::string> DownloadUrls(const Download& d) {
+    std::vector<std::string> urls;
+    if (std::strcmp(d.file, ZigArchive) == 0) {
+        static const char* const bases[] = {
+            "https://fs.liujiacai.net/zigbuilds",
+            "https://pkg.hexops.org/zig",
+            "https://zig.linus.dev/zig",
+            "https://pkg.alexrp.com/zig",
+            "https://zig.mirror.mschae23.de/zig",
+        };
+        const std::string official = d.url;
+        const std::size_t slash = official.rfind('/');
+        const std::size_t prev = slash ? official.rfind('/', slash - 1) : std::string::npos;
+        const std::string name = official.substr(slash + 1);
+        const std::string version = prev == std::string::npos ? std::string{} :
+                                    official.substr(prev + 1, slash - prev - 1);
+        for (const char* base : bases) {
+            if (!version.empty()) urls.push_back(std::string(base) + "/" + version + "/" + name);
+        }
+    }
+    urls.push_back(d.url);
+    return urls;
+}
+
 std::string SystemTool(const char* name) {
 #ifdef _WIN32
     wchar_t dir[MAX_PATH];
@@ -1157,17 +1184,39 @@ std::string Build(const std::string& game, bool android) {
             if (!(fs::exists(file, e) && Sha256(file) == d.sha256)) {
                 const std::string curl = SystemTool("curl");
                 if (curl.empty()) return Fail("Downloading needs curl, which this system does not have.");
-                fs::remove(file, e);
-                Status(std::string("Downloading ") + d.what, d.size ? 0.f : -1.f);
-                if (!RunTool({curl, "-sSfL", "--retry", "2", "--connect-timeout", "30", "-o", Utf8(file), d.url}, {},
-                             file, d.size, d.what)) {
+                const std::vector<std::string> urls = DownloadUrls(d);
+                bool got = false;
+                std::string wrong_hash;
+                for (std::size_t u = 0; u < urls.size() && !got; ++u) {
                     if (Canceled()) return "Canceled.";
-                    return Fail(std::string("The ") + d.what + " download failed. Check the internet connection.");
-                }
-                const std::string actual = Sha256(file);
-                if (actual != d.sha256) {
+                    const bool more = u + 1 < urls.size();
                     fs::remove(file, e);
-                    return Fail(std::string("The ") + d.what + " download is not the expected file (SHA-256 " + actual.substr(0, 16) + "...).");
+                    Status(std::string("Downloading ") + d.what, d.size ? 0.f : -1.f);
+                    std::vector<std::string> args{curl, "-sSfL", "--retry", more ? "1" : "2", "--connect-timeout",
+                                                  more ? "15" : "30"};
+                    if (more) {
+                        // A mirror slower than 200 KB/s for 15 s: leave it and try the next one.
+                        args.insert(args.end(), {"--speed-limit", "200000", "--speed-time", "15"});
+                    }
+                    args.insert(args.end(), {"-o", Utf8(file), urls[u]});
+                    if (!RunTool(args, {}, file, d.size, d.what)) {
+                        if (Canceled()) return "Canceled.";
+                        continue;
+                    }
+                    const std::string actual = Sha256(file);
+                    if (actual == d.sha256) {
+                        got = true;
+                        break;
+                    }
+                    Log("  ... SHA-256 " + actual.substr(0, 16) + "... does not match (another file); trying the next source\n");
+                    wrong_hash = actual;
+                    fs::remove(file, e);
+                }
+                if (!got) {
+                    fs::remove(file, e);
+                    if (!wrong_hash.empty())
+                        return Fail(std::string("The ") + d.what + " download is not the expected file (SHA-256 " + wrong_hash.substr(0, 16) + "...).");
+                    return Fail(std::string("The ") + d.what + " download failed. Check the internet connection.");
                 }
             }
             if (Canceled()) return "Canceled.";
