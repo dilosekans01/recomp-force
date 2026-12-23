@@ -114,7 +114,7 @@ static void push(const void *data, GLsizeiptr size) {
 static void quad_rot(GLuint prog, const Tex *t, VidRect r, float W, float H, int mode, int alpha, const float extra[4], int rot, int grade) {
     if (!r.on || r.w < 1 || r.h < 1 || !prog || !t->id) return;
     Push p = { { r.x / W * 2 - 1, r.y / H * 2 - 1, (r.x + r.w) / W * 2 - 1, (r.y + r.h) / H * 2 - 1 },
-               { (float)t->w, (float)t->h, r.w / (float)t->w, r.h / (float)t->h }, { mode, alpha, rot, grade }, { 0, 0, 0, 0 } };
+               { (float)t->w, (float)t->h, (rot ? r.h : r.w) / (float)t->w, (rot ? r.w : r.h) / (float)t->h }, { mode, alpha, rot, grade }, { 0, 0, 0, 0 } };
     if (extra) memcpy(p.extra, extra, sizeof p.extra);
     glUseProgram(prog);
     glBindTexture(GL_TEXTURE_2D, t->id);
@@ -139,6 +139,36 @@ static const Tex *hi_screen(int i, uint32_t addr, int screen_w) {
     quad_rot(prog_present, &src, (VidRect){ 0, 0, (float)lh, (float)lw, 1 }, (float)lh, (float)lw, rf_fxaa() ? 4 : 0, 0, grade ? g : NULL, 1, grade);
     return &hi_scr[i];
 }
+/* The Switch: the picture drawn right into the window, and a screen from the renderer's copy as it lies, turned by the draw
+   itself. The in-between picture, its copy into the window (upside down, by the 2D engine: 1.1 to 1.3 ms) and the turned
+   copies took 2.2 ms of the GPU's 17 for every picture at the battery's clock (2026-12-22). Not with FXAA (made at the
+   renderer's resolution) nor FSR (its passes go by the target's rows). PWR_GL_DIRECT=0: as elsewhere */
+#ifdef __SWITCH__
+static void (APIENTRY *clip_from)(GLenum, GLenum); static GLuint smp_linear; static int direct_state = -1;   /* (each window's anew: vgl_shutdown) */
+static int direct_on(const VglFrame *f) {
+    int on = direct_state;
+    if (on < 0) {
+        const char *e = getenv("PWR_GL_DIRECT");
+        on = !e || atoi(e);
+        if (on && !(clip_from = (void (APIENTRY *)(GLenum, GLenum))SDL_GL_GetProcAddress("glClipControl"))) on = 0;
+        if (on) {
+            glGenSamplers(1, &smp_linear);
+            glSamplerParameteri(smp_linear, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glSamplerParameteri(smp_linear, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glSamplerParameteri(smp_linear, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glSamplerParameteri(smp_linear, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        direct_state = on;
+    }
+    return on && f->filter != 3 && !getenv("PWR_GL_SHOT_TARGET");
+}
+/* the renderer's copy of a screen, as it lies (hi_screen without the turn); 0 when there is none. Under the scan-out lock */
+static int raw_screen(uint32_t addr, int screen_w, Tex *t) {
+    GLuint id; uint32_t lw, lh; GLsync done;
+    if (!addr || !pica_gl_scanout(addr, &id, &lw, &lh, &done) || lw * (uint32_t)screen_w != lh * SCR_H) return 0;
+    if (done) glWaitSync(done, 0, GL_TIMEOUT_IGNORED);
+    t->id = id; t->w = (int)lw; t->h = (int)lh;
+    return 1;
+}
+#endif
 /* Samus Returns' compositor: one quad of rf_compose's list, sampling the bottom screen (video.c rf_quad) */
 static void rf_quad(const RfQuad *q, const Tex *bottom, float W, float H) {
     if (q->dst[2] <= 0 || q->dst[3] <= 0) return;
@@ -344,8 +374,37 @@ void vgl_frame(const VglFrame *f) {
     const Tex *st = &tex_top, *sb = &tex_bot;
     glDisable(GL_BLEND);
     pica_gl_gpu_mark("presenter: screens turned");
+    int drawn = 0;   /* (Switch) the screens are in the window already */
+#ifdef __SWITCH__
+    const int direct = direct_on(f), quads = f->mf && f->mf->count;
+#else
+    const int direct = 0;
+#endif
     GL_STRETCH_END(start);
-    {   /* the screens at the internal resolution where the renderer made them; its next copies wait for this frame's use */
+#ifdef __SWITCH__
+    if (direct && !quads && !rf_fxaa() && f->filter != 4) {
+        Tex rt0 = { 0 }, rb0 = { 0 };
+        pica_gl_scan_lock(1);
+        GL_STRETCH(both);
+        if (raw_screen(f->scan_top, TOP_W, &rt0) && (!f->rb.on || raw_screen(f->scan_bottom, BOT_W, &rb0))) {
+            const int m = f->filter == 0 ? 0 : f->filter == 2 ? 2 : 1;
+            float g[4]; const int grade = rf_grade(g);
+            pica_gl_gpu_mark("presenter: picture");
+            glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, f->w, f->h);
+            clip_from(0x8CA2 /* GL_UPPER_LEFT */, 0x935E /* GL_NEGATIVE_ONE_TO_ONE */);
+            glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+            glBindSampler(0, smp_linear);
+            quad_rot(prog_present, &rt0, f->rt, W, H, m, 0, grade ? g : NULL, 1, grade);
+            quad_rot(prog_present, &rb0, f->rb, W, H, m, 0, grade ? g : NULL, 1, grade);
+            glBindSampler(0, 0);
+            pica_gl_scan_shown(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)); glFlush();
+            drawn = 1;
+        }
+        GL_STRETCH_END(both);
+        pica_gl_scan_lock(0);
+    }
+#endif
+    if (!drawn) {   /* the screens at the internal resolution where the renderer made them; its next copies wait for this frame's use */
         pica_gl_scan_lock(1);
         GL_STRETCH(turn);
         const Tex *ht = hi_screen(0, f->scan_top, TOP_W), *hb = hi_screen(1, f->scan_bottom, BOT_W);
@@ -367,11 +426,15 @@ void vgl_frame(const VglFrame *f) {
     /* the screens' passes: alpha comes from the source (the screens write 1), color blends by it, as video.c's pipelines */
     GL_STRETCH(picture);
     glDisable(GL_BLEND);
+    if (!drawn) {
     const int fsr = f->filter == 3 && prog_easu && prog_rcas;
     if (fsr) { fsr_upscale(0, st, &rt); fsr_upscale(1, sb, &rb); }
     pica_gl_gpu_mark("presenter: picture");
-    tex_size(&target, f->w, f->h);
-    draw_into(&target);
+#ifdef __SWITCH__
+    if (direct) { glBindFramebuffer(GL_FRAMEBUFFER, 0); glViewport(0, 0, f->w, f->h); clip_from(0x8CA2 /* GL_UPPER_LEFT */, 0x935E /* GL_NEGATIVE_ONE_TO_ONE */); }
+    else
+#endif
+    { tex_size(&target, f->w, f->h); draw_into(&target); }
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
     glEnable(GL_BLEND); glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
     glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
@@ -386,6 +449,9 @@ void vgl_frame(const VglFrame *f) {
         quad_rot(prog_present, st, rt, W, H, st == &tex_top && fx ? 4 : m, 0, g, 0, grade && st == &tex_top);
         quad_rot(prog_present, sb, rb, W, H, sb == &tex_bot && fx ? 4 : m, 0, g, 0, grade && sb == &tex_bot);
     }
+    }
+    glEnable(GL_BLEND); glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+    glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ZERO);
     if (f->mf && f->mf->count) {
         pica_gl_gpu_mark("presenter: HUD");
         glUseProgram(prog_rf);
@@ -402,9 +468,14 @@ void vgl_frame(const VglFrame *f) {
     pica_gl_gpu_mark("presenter: into the window");
     /* into the window, turned over; then the settings, the FPS counter and the hints, on the window */
     glDisable(GL_BLEND);
-    glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_draw);
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glBlitFramebuffer(0, 0, f->w, f->h, 0, f->h, f->w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+#ifdef __SWITCH__
+    if (direct) clip_from(0x8CA1 /* GL_LOWER_LEFT */, 0x935E /* GL_NEGATIVE_ONE_TO_ONE */);   /* (drawn there; the overlay goes by OpenGL's own) */
+#endif
+    if (!direct) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_draw);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glBlitFramebuffer(0, 0, f->w, f->h, 0, f->h, f->w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, f->w, f->h);
     pica_gl_gpu_mark("presenter: overlay");
@@ -477,6 +548,7 @@ void vgl_shutdown(void) {
 #ifdef __SWITCH__
     /* the launcher's window closed, and the game opens its own in this same program (main.c): nothing of the last
        contexts' is kept */
+    direct_state = -1; smp_linear = 0;
     vao = ubo = fbo_draw = fbo_read = prog_present = prog_rf = prog_easu = prog_rcas = 0;
     Tex *const all[] = { &tex_top, &tex_bot, &tex_toast, &target, &fsr_tmp[0], &fsr_tmp[1], &hi_scr[0], &hi_scr[1] };
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) *all[i] = (Tex){ 0 };
