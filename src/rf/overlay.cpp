@@ -2786,7 +2786,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         if (l.code != Code::Ready) {
             ImGui::PushTextWrapPos(0.f);
             Note("Build it on a PC: in Recomp Force for Windows or Linux, choose the same game file and click Build for "
-                 "Android on its Game tab (the Switch runs the same code). Copy the recomp-android folder it makes (in "
+                 "Switch on its Game tab. Copy the recomp-switch folder it makes (in "
                  "its user/rf folder) to the SD card's switch/recomp-force/user/rf folder, then start Recomp Force again.");
             ImGui::PopTextWrapPos();
         }
@@ -2819,17 +2819,22 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         Note(("To play without this menu, start " + l.direct + " in the program's folder.").c_str());
         ImGui::PopTextWrapPos();
     }
-    if (l.android_build && l.code != Code::Building) {   // the Android app's native code, built here for it
+    if (l.build_elsewhere && l.code != Code::Building) {   // the Android app's and the Switch's native code, built here for them
         ImGui::Spacing();
         ImGui::BeginDisabled(l.game.empty() || !l.game_note.empty());
-        if (ImGui::Button("Build for Android", {width, 0.f})) {
+        const float half = (width - ImGui::GetStyle().ItemSpacing.x) / 2.f;
+        if (ImGui::Button("Build for Android", {half, 0.f})) {
             Act(OverlayAction::Kind::LauncherBuildAndroid);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Build for Switch", {half, 0.f})) {
+            Act(OverlayAction::Kind::LauncherBuildSwitch);
         }
         ImGui::EndDisabled();
         ImGui::PushTextWrapPos(0.f);
-        Note(l.android_note.empty() ? "The native code for the Switch version (homebrew), from the same game file: a few "
-                                      "minutes, then copied to its SD card. The README says where."
-                                    : l.android_note.c_str());
+        Note(l.elsewhere_note.empty() ? "The native code for the Android app or the Switch version (homebrew), from the same "
+                                        "game file: a few minutes, then copied there. The README says where."
+                                      : l.elsewhere_note.c_str());
         ImGui::PopTextWrapPos();
     }
     ImGui::EndGroup();

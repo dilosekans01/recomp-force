@@ -990,6 +990,7 @@ static CopyAlias *alias_take(uint32_t out, uint32_t span, const CopyAlias *keep)
 
 /* gsp.c: a GX operation overwrites these bytes: the GPU-only textures wholly inside need never get their bytes */
 void pica_vk_covered(uint32_t start, uint32_t end, int nobody) { GL_FWD_VOID(pica_gl_covered(start, end, nobody)); (void)start; (void)end; (void)nobody; }
+int pica_vk_shift(uint32_t lo, uint32_t hi, uint32_t by) { GL_FWD(pica_gl_shift(lo, hi, by)); (void)lo; (void)hi; (void)by; return 0; }
 void pica_vk_alias_discard(uint32_t start, uint32_t end) {
     GL_FWD_VOID(pica_gl_alias_discard(start, end));
     if (state != 1) return;

@@ -8,6 +8,10 @@ address, registers, flags, VFP state, memory changes and faults must all match.
 
 Usage: python tools/rf/recomp/verify.py <dir from ctr.py> [--regions N] [--cases K]
        [--seed S] [--thumb-share F]
+       [--flat --cxx "<AArch64 Linux C++ compiler>" --runner "<how to run its programs>"]
+--flat checks the Nintendo Switch's code (build_module.py --target switch-arm64): built with, for
+example, Zig's `zig c++ -target aarch64-linux-musl` and run on qemu-aarch64. It has no page table
+to notice a bad address with, so the cases that fault on the reference are left out.
 Needs capstone, unicorn, numpy and MSYS2's g++. Works in <dir>/verify/.
 """
 import argparse
@@ -68,8 +72,13 @@ HARNESS = r'''
 #include <vector>
 #include "aot_generated.h"
 
+#ifdef FLAT_MEMORY
+#include <sys/mman.h>
+#include "flat/aot_flat.h"
+#endif
 using namespace RfAot;
 
+static u8* flat; // the whole address space in one block (FLAT_MEMORY)
 static std::vector<u8> code_image, ram;
 static u32 code_base, ram_base;
 static bool faulted;
@@ -81,6 +90,7 @@ static void Fault(u32 a) {
 }
 
 static u8* At(u32 a) {
+    if (flat) return flat + a;
     if (a >= code_base && a - code_base < code_image.size()) return &code_image[a - code_base];
     if (a >= ram_base && a - ram_base < ram.size()) return &ram[a - ram_base];
     return nullptr;
@@ -135,6 +145,14 @@ int main(int argc, char** argv) {
     for (u32 off = 0; off + 0x1000 <= code_image.size(); off += 0x1000) pages[(code_base + off) >> 12] = &code_image[off];
     for (u32 off = 0; off < ram.size(); off += 0x1000) pages[(ram_base + off) >> 12] = &ram[off];
 
+#ifdef FLAT_MEMORY
+    flat = static_cast<u8*>(mmap(nullptr, (std::size_t{1} << 32) + 4096, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0));
+    if (flat == MAP_FAILED) { std::perror("mmap"); return 2; }
+    std::memcpy(flat + code_base, code_image.data(), code_image.size());
+    for (u32 i = 0; i < (1u << 20); ++i) pages[i] = flat + (std::size_t{i} << 12);
+#endif
+
     std::unordered_map<u64, Handler> handlers;
     for (u32 s = 0; s < kShardCount; ++s)
         for (u32 i = 0; i < *kShards[s].count; ++i)
@@ -179,7 +197,16 @@ int main(int argc, char** argv) {
         c.r[15] = pc;
         auto it = handlers.find((u64(pc) << 1) | thumb);
         u32 known = it != handlers.end();
+#ifdef FLAT_MEMORY
+        std::memcpy(flat + ram_base, ram.data(), ram.size());
+        SetFpscrFlat(c, fpscr);
+#endif
         if (known) it->second(c);
+#ifdef FLAT_MEMORY
+        std::memcpy(ram.data(), flat + ram_base, ram.size());
+        std::memcpy(code_image.data(), flat + code_base, code_image.size());
+        std::memcpy(flat + code_base, pristine.data(), pristine.size());
+#endif
         const u32 header[7] = {known, u32(c.exit), c.r[15], c.thumb, c.svc, faulted, fault_address};
         std::fwrite(header, 4, 7, out);
         std::fwrite(c.r, 4, 15, out);
@@ -312,7 +339,12 @@ def main():
     parser.add_argument('--thumb-share', type=float, default=0.15)
     parser.add_argument('--max-region', type=int, default=400, help='skip larger regions')
     parser.add_argument('--runtime', help='alternative runtime header directory (mutation tests)')
+    parser.add_argument('--flat', action='store_true', help="the Nintendo Switch's code (see above)")
+    parser.add_argument('--cxx', default='g++')
+    parser.add_argument('--runner', default='')
+    parser.add_argument('--flags', default='-O1')
     args = parser.parse_args()
+    generate.FLAT = generate.emit_arm.FLAT = args.flat
     directory = pathlib.Path(args.directory)
     work = directory / 'verify'
     gen_dir = work / 'gen'
@@ -327,15 +359,18 @@ def main():
     stats = generate.generate(an, sample, gen_dir, shard_size=3000)
     (work / 'harness.cpp').write_text(HARNESS)
     runtime = pathlib.Path(args.runtime) if args.runtime else REPO / 'src/core/arm/rf_aot'
-    exe = work / 'harness.exe'
+    exe = work / ('harness' if args.flat else 'harness.exe')
+    cxx = args.cxx.split()
     sources = [work / 'harness.cpp'] + sorted(gen_dir.glob('*.cpp'))
-    flags = ['-std=c++20', '-O1', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-I', str(runtime)]
+    flags = args.flags.split() + ['-std=c++20', '-w', '-ffp-contract=off', '-fno-strict-aliasing', '-I', str(runtime)]
+    if args.flat:
+        flags += ['-DFLAT_MEMORY', '-I', str(runtime / 'a64')]
     objects = work / 'obj'
     objects.mkdir(exist_ok=True)
 
     def compile_one(source):
         obj = objects / (source.stem + '.o')
-        result = subprocess.run(['g++'] + flags + ['-c', str(source), '-o', str(obj)],
+        result = subprocess.run(cxx + flags + ['-c', str(source), '-o', str(obj)],
                                 capture_output=True, text=True)
         return obj, result
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, (os.cpu_count() or 4) - 4)) as pool:
@@ -343,7 +378,7 @@ def main():
     for obj, result in compiled:
         if result.returncode != 0:
             sys.exit('harness build failed:\n' + result.stderr[-6000:])
-    build = subprocess.run(['g++', '-o', str(exe)] + [str(obj) for obj, _ in compiled],
+    build = subprocess.run(cxx + ['-static'] * args.flat + ['-o', str(exe)] + [str(obj) for obj, _ in compiled],
                            capture_output=True, text=True)
     if build.returncode != 0:
         sys.exit('harness link failed:\n' + build.stderr[-6000:])
@@ -371,6 +406,8 @@ def main():
             if want['result'] is not None and want['result'][0] == 'timeout':
                 timeouts += 1
                 continue
+            if args.flat and want['fault'] is not None:
+                continue
             cases.append(case)
             expected.append(want)
     with open(work / 'cases.bin', 'wb') as f:
@@ -381,8 +418,9 @@ def main():
             f.write(struct.pack('<II', c['cpsr'], c['fpscr']))
             f.write(struct.pack('<32I', *c['vfp']))
             f.write(struct.pack('<I', c['tls']))
-    run = subprocess.run([str(exe), str(work / 'image.bin'), str(work / 'cases.bin'), str(work / 'results.bin'),
-                          hex(an.base), hex(RAM_BASE), str(RAM_WORDS)], capture_output=True, text=True, timeout=1200)
+    command = args.runner.split() + ['./harness'] if args.runner else [str(exe)]
+    run = subprocess.run(command + ['image.bin', 'cases.bin', 'results.bin', hex(an.base), hex(RAM_BASE), str(RAM_WORDS)],
+                         capture_output=True, text=True, timeout=3000, cwd=str(work))
     if run.returncode != 0:
         sys.exit('harness failed (%d): %s' % (run.returncode, run.stderr[-2000:]))
 

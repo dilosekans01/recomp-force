@@ -599,9 +599,8 @@ struct State {
     Child update_tool;       // the update's current process (curl, tar): stopped when the launcher closes
     fs::path restart_into;   // after the window closes: this program's new version (an update)
     std::string direct;      // the direct start's program, written beside this one (its file name), or empty
-    bool android_build = false;   // the build under way is the Android app's (Build for Android)
     Code code_before = Code::Missing;   // the native code's state before it, shown again after it
-    std::string android_note;     // the Android build's result: where it is, or what failed
+    std::string elsewhere_note;   // a build for Android or the Switch: where it is, or what failed
     // save import (the saves section below)
     Snapshot::Saves saves = Snapshot::Saves::Idle;
     fs::path saves_from;          // the saves found, waiting for the player's confirmation
@@ -641,8 +640,21 @@ struct State {
 void WriteDirect();   // the direct start section
 
 // The native code: recomp/ here, recomp-android/ in the Android app (the PC's Build for Android makes that folder,
-// which the player copies over with its module.json)
-#if defined(__ANDROID__) || defined(__SWITCH__)   // (the Switch runs the Android app's native code: the same AArch64 code)
+// which the player copies over with its module.json), recomp-switch/ on the Switch (Build for Switch), which runs the
+// Android app's too, slower: that one where its own is missing or was built for another version
+#ifdef __SWITCH__
+bool SwitchCodeFits(const fs::path& rf) {
+    std::error_code e;
+    return fs::is_regular_file(rf / "recomp-switch" / Library, e) &&
+           JsonValue(ReadText(rf / "recomp-switch" / "module.json"), "runtime_sha256") == RF_AOT_RUNTIME_SHA256;
+}
+const char* CodeFolderNow() {
+    std::error_code e;
+    const fs::path rf = S.user / "rf";
+    return SwitchCodeFits(rf) || !fs::is_regular_file(rf / "recomp-android" / Library, e) ? "recomp-switch" : "recomp-android";
+}
+#define CodeFolder CodeFolderNow()
+#elif defined(__ANDROID__)
 constexpr const char* CodeFolder = "recomp-android";
 #else
 constexpr const char* CodeFolder = "recomp";
@@ -1132,14 +1144,17 @@ bool KitReady(std::string& python) {
            fs::is_directory(KitFolder() / "site" / "capstone", e);
 }
 
+enum class Target { Here, Android, Switch };   // what a build is for: this PC's recomp-force, the Android app, the Switch
+
 std::string Fail(const std::string& why) {
     Log("\n=== failed: " + why + "\n");
     return why;
 }
 
-// downloads the kit if needed, then runs build_module.py; "" when it succeeded, else what failed. `android`: the
-// Android app's native code (--target android-arm64, into user/rf/recomp-android/), the PC's own left as it is.
-std::string Build(const std::string& game, bool android) {
+// downloads the kit if needed, then runs build_module.py; "" when it succeeded, else what failed. For the Android app
+// (--target android-arm64, into user/rf/recomp-android/) or the Switch (switch-arm64, recomp-switch/), the PC's own is
+// left as it is.
+std::string Build(const std::string& game, Target target) {
     const fs::path scripts = Scripts();
     if (scripts.empty()) return Fail("The recompiler is missing from this installation (the recomp folder).");
     std::error_code e;
@@ -1238,9 +1253,9 @@ std::string Build(const std::string& game, bool android) {
     if (const char* j = std::getenv("RF_BUILD_JOBS"); j && std::atoi(j) > 0) jobs = static_cast<unsigned>(std::atoi(j));
     std::vector<std::string> args{python, "-I", "-B", Utf8(scripts), "--dump", dump, "--user", Utf8(S.user), "--kit",
                                   Utf8(KitFolder()), "--jobs", std::to_string(jobs), "--port-version", RF_NATIVE_VERSION};
-    if (android) {
+    if (target != Target::Here) {
         args.push_back("--target");
-        args.push_back("android-arm64");
+        args.push_back(target == Target::Switch ? "switch-arm64" : "android-arm64");
     }
     for (const auto& entry : fs::directory_iterator(S.user / "rf", e)) {   // code an earlier run had to interpret
         const std::string name = Utf8(entry.path().filename());
@@ -1268,48 +1283,49 @@ std::string Build(const std::string& game, bool android) {
     return {};
 }
 
-void StartBuild(bool android) {
+void StartBuild(Target target) {
 #if defined(__ANDROID__) || defined(__SWITCH__)
-    return;   // built on a PC (Build for Android there)
+    return;   // built on a PC (Build for Android, Build for Switch there)
 #endif
+    const bool elsewhere = target != Target::Here;
     std::string game;
     {
         std::scoped_lock lock{S.lock};
         if (S.building || S.game.empty() || !S.game_note.empty() || S.update == Snapshot::Update::Working) return;
         S.building = true;
         S.cancel = false;
-        S.android_build = android;
         S.code_before = S.code;
         S.code = Code::Building;
-        S.code_note = android ? "Starting the Android build" : "Starting";
+        S.code_note = target == Target::Android ? "Starting the Android build" : target == Target::Switch ? "Starting the Switch build" : "Starting";
         S.progress = -1.f;
         S.dirty = true;
         game = S.game;
     }
     if (S.worker.joinable()) S.worker.join();
-    S.worker = std::thread([game, android] {
+    S.worker = std::thread([game, target, elsewhere] {
         const auto started = std::chrono::steady_clock::now();
-        const std::string error = Build(game, android);
+        const std::string error = Build(game, target);
         const auto seconds = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count();
         const std::string took = std::to_string(seconds / 60) + " min " + std::to_string(seconds % 60) + " s";
         {
             std::scoped_lock lock{S.lock};
             S.building = false;
             S.progress = -1.f;
-            if (android) {   // the PC's native code as it was; the Android build's result below the button
+            if (elsewhere) {   // the PC's native code as it was; this build's result below the buttons
                 S.code = S.code_before;
                 S.code_note.clear();
-                S.android_note = error.empty()
-                    ? "Built in " + took + ": for the Switch, copy the folder user/rf/recomp-android to the SD card's " +
-                          "switch/recomp-force/user/rf folder, with your game file in switch/recomp-force/user."
-                    : "The Android build failed: " + error;
+                const bool nx = target == Target::Switch;
+                S.elsewhere_note = !error.empty() ? std::string(nx ? "The Switch build failed: " : "The Android build failed: ") + error
+                    : nx ? "Built in " + took + ": copy the folder user/rf/recomp-switch to the SD card's " +
+                               "switch/recomp-force/user/rf folder, with your game file in switch/recomp-force/user."
+                         : "Built in " + took + ": copy the folder user/rf/recomp-android into the Android app's user/rf folder.";
             } else {
                 S.code = error.empty() ? Code::Ready : Code::Failed;
                 S.code_note = error.empty() ? "Built in " + took + "." : error;
             }
             S.dirty = true;
         }
-        if (error.empty() || android) CheckCode();
+        if (error.empty() || elsewhere) CheckCode();
     });
 }
 
@@ -3011,7 +3027,7 @@ void Publish() {
         s.update_installable = S.update_installable;
         s.direct = S.direct;
 #ifdef __SWITCH__
-        s.can_build = false;   // built on a PC (its Build for Android: the same code runs on the Switch)
+        s.can_build = false;   // built on a PC (its Build for Switch)
 #elif defined(__ANDROID__)
         s.can_build = false;   // built on a PC (its Build for Android)
         s.gpu_driver_option = S.gpu_driver_option;
@@ -3028,8 +3044,8 @@ void Publish() {
         s.place_progress = S.place_progress;
         if (S.place == Snapshot::Place::Moving) s.can_play = false;
 #else
-        s.android_build = true;
-        s.android_note = S.android_note;
+        s.build_elsewhere = true;
+        s.elsewhere_note = S.elsewhere_note;
 #endif
         s.saves = S.saves;
         s.saves_from = Utf8(fs::path(S.saves_from).make_preferred());
@@ -3113,6 +3129,10 @@ std::string RfSha256(const std::filesystem::path& path) { return Sha256(path); }
 
 // The game's process (main.c): its menu gets the REPORT tab and the Discord button. The user folder is the one its
 // mods are found in (beside rf/settings.ini); the logs are read when the tab first opens.
+#ifdef __SWITCH__
+// main.c: whether the Switch's own native code is there and fits this version (else Android's is run)
+extern "C" int rf_switch_code_fits(void) { return SwitchCodeFits("user/rf"); }
+#endif
 extern "C" void rf_report_game_start(const char* user_dir) {
     S.user = FromUtf8(user_dir && *user_dir ? user_dir : "user");
     game_reports = ReportOption();
@@ -3165,8 +3185,9 @@ extern "C" void rf_launcher_action(int kind, const char* text) {
         }
         break;
     }
-    case Kind::LauncherBuild: StartBuild(false); break;
-    case Kind::LauncherBuildAndroid: StartBuild(true); break;
+    case Kind::LauncherBuild: StartBuild(Target::Here); break;
+    case Kind::LauncherBuildAndroid: StartBuild(Target::Android); break;
+    case Kind::LauncherBuildSwitch: StartBuild(Target::Switch); break;
     case Kind::LauncherCancel: CancelBuild(); break;
     case Kind::LauncherBrowse: {
         std::string current;

@@ -303,9 +303,10 @@ struct LauncherSnapshot {
     std::string direct;
     /// The native code can be built here (not in recomp-force's Android app: a PC builds it there)
     bool can_build = true;
-    /// recomp-force on a PC: the Android app's native code can be built too (Build for Android)
-    bool android_build = false;
-    std::string android_note; ///< The Android build's result: where to copy it, or what failed
+    /// recomp-force on a PC: the Android app's and the Switch's native code can be built too (Build for
+    /// Android, Build for Switch)
+    bool build_elsewhere = false;
+    std::string elsewhere_note; ///< Such a build's result: where to copy it, or what failed
     /// Save import (launcher.cpp, the saves section): the saves of a 3DS backup or another emulator,
     /// looked for under a folder the player chooses, then put in place of the ones here once confirmed
     enum class Saves { Idle, Searching, Confirm, Done, Failed };
@@ -384,6 +385,7 @@ struct OverlayAction {
         LauncherPlay,     ///< Start the game
         LauncherBuild,    ///< Build the native code from the game file
         LauncherBuildAndroid, ///< recomp-force: build the Android app's native code (on a PC)
+        LauncherBuildSwitch,  ///< recomp-force: build the Switch's native code (on a PC)
         LauncherCancel,   ///< Stop the build
         LauncherBrowse,   ///< Choose the game file with a file dialog
         LauncherGame,     ///< The game file typed in: `text`

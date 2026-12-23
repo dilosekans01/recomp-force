@@ -258,10 +258,19 @@ static void show_fullscreen(void) {
 #endif
 }
 
+#ifdef __SWITCH__
+void rf_nx_picture_size(int *w, int *h);   /* nx.c */
+#endif
 /* the window's size in pixels (larger than its size in window coordinates on a Retina display) */
 static void drawable_size(int *w, int *h) {
 #ifdef RF_OPENGL
-    if (use_gl) { SDL_GL_GetDrawableSize(win, w, h); return; }
+    if (use_gl) {
+        SDL_GL_GetDrawableSize(win, w, h);
+#ifdef __SWITCH__
+        rf_nx_picture_size(w, h);   /* (in the hand, the part of the window its screen has pixels for) */
+#endif
+        return;
+    }
 #endif
     SDL_Vulkan_GetDrawableSize(win, w, h);
 }
@@ -2196,8 +2205,11 @@ static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource 
         f.toast = toast_px; toast_dirty = 0; toast_w = f.toast_w;
     }
     f.toast_show = toast_w && !rf_overlay_visible() && now_s() < toast_until;
-    f.scan_top = top->valid && (top->format & 7) == 1 ? top->addr : 0;
-    f.scan_bottom = bottom->valid && (bottom->format & 7) == 1 ? bottom->addr : 0;
+    /* (RGBA8, RGB8 and RGB565, as pica_gl_display_transfer keeps them: Federation Force's bottom screen is RGB565 in a mission,
+       and for RGB8 alone its read-back went up again for every picture, 2 ms of a Switch's main thread with OpenGL's lock
+       held, 2026-12-22) */
+    f.scan_top = top->valid && (top->format & 7) <= 2 ? top->addr : 0;
+    f.scan_bottom = bottom->valid && (bottom->format & 7) <= 2 ? bottom->addr : 0;
     if (!top_decoded) { gl_top_source = *top; f.decode_top = gl_decode_top; }
     vgl_frame(&f);
     g_vid_presented++;

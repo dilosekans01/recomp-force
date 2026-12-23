@@ -89,8 +89,8 @@ void pica_sw_write(uint32_t id, uint32_t v) {
         }
         break;
     case 0x1C8: case 0x1C9: case 0x1CA: case 0x1CB: case 0x1CC: case 0x1CD: case 0x1CE: case 0x1CF:
-        if (lut_type < 24) light_lut[lut_type][lut_idx & 255] = v;
-        lut_idx++; light_lut_version++;
+        if (lut_type < 24 && light_lut[lut_type][lut_idx & 255] != v) { light_lut[lut_type][lut_idx & 255] = v; light_lut_version++; }   /* (the games send the same tables again and again) */
+        lut_idx++;
         if (lut_idx == 256 && lut_type < 24) {   /* PWR_LUT_CHECK=1: a lighting LUT that goes up and down many times, once each */
             static int on = -1, told; static uint32_t seen[64]; if (on < 0) on = getenv("PWR_LUT_CHECK") != NULL;
             if (on && told < 40) {
@@ -109,7 +109,7 @@ void pica_sw_write(uint32_t id, uint32_t v) {
         break;
     case 0x0E6: fog_idx = v & 0x7f; break;
     case 0x0E8: case 0x0E9: case 0x0EA: case 0x0EB: case 0x0EC: case 0x0ED: case 0x0EE: case 0x0EF:
-        fog_lut[fog_idx++ & 127] = v; light_lut_version++; break;
+        if (fog_lut[fog_idx & 127] != v) { fog_lut[fog_idx & 127] = v; light_lut_version++; } fog_idx++; break;
     case 0x232: fixed_idx = v & 0xf; fixed_n = 0; if (fixed_idx == 0xf) imm_attr = 0; break;
     case 0x233: case 0x234: case 0x235:
         fixed_buf[fixed_n++] = v;
@@ -639,13 +639,15 @@ static int vb_run(VBatch *b, uint32_t pc, uint32_t end, int depth) {
 #else
 typedef void (*VjFn)(void *, const void *, const uint32_t *, const void *, const void *, const void *);
 #endif
-static struct { int on, nop, nattr; FetchOp op[48]; V4 def[16]; uint8_t in[16]; int16_t sem[24]; VjFn jit;
+typedef struct { int on, nop, nattr; FetchOp op[48]; V4 def[16]; uint8_t in[16]; int16_t sem[24]; VjFn jit;
 #ifdef __SWITCH__
     V4Fn jit4; uint32_t inmask;   /* the program's code for four vertices at a time (pica_vsjit4.h), the inputs it reads */
     int nconst; struct { uint8_t reg; float v[4]; } con[16];   /* the inputs that are the same for every vertex */
     int nfetch; struct { uint32_t addr, stride; uint8_t reg, type, n; } fet[48];   /* the others' reads */
+    float sx, sy;   /* the clip-space scale the vertices take on the way out (pica_gl.c draw_place), 1 for vcache's */
 #endif
-} vbd;   /* sem: output register * 4 + component; -1: 0, -2: 1 */
+} VbDraw;   /* sem: output register * 4 + component; -1: 0, -2: 1 */
+static VbDraw vbd;
 static int vb_enabled(void) {
     static int on = -1;
     if (on < 0) {
@@ -661,7 +663,7 @@ static int vb_enabled(void) {
 /* four vertices at a time: the program's code for the bools and ints as they are, and the draw's inputs sorted for it */
 static void vb_draw4(void) {
     static int on = -1; if (on < 0) on = getenv("PWR_VS_NO_JIT4") == NULL && getenv("PWR_VS_DUMP") == NULL;
-    vbd.jit4 = NULL;
+    vbd.jit4 = NULL; vbd.sx = vbd.sy = 1.f;
     if (!on || !vbd.jit) return;
     uint64_t need = 0; uint32_t seen = 0;
     for (int k = 0; k < 24; k++) if (vbd.sem[k] >= 0) need |= 1ull << vbd.sem[k];
@@ -770,41 +772,41 @@ static inline void fetch_attr(V4 *d, const uint8_t *p, int type, int n) {
 /* the draw's vertices with the program's code: one at a time, its registers in st (inputs, temporaries, outputs). The
    attributes go straight to their input registers (when no two share one: else through at[], as before), those no
    loader reads are set once a batch, and each output float comes through a pointer worked out once a batch. */
-static void shade_jit(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
+static void shade_jit(const VbDraw *D, const V4 *C, const uint32_t *regs, const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
     static int dump = -1; if (dump < 0) dump = getenv("PWR_VS_DUMP") != NULL;
     static __thread V4 dump_in[VB][16];
     static __thread struct { V4 in[16], r[16], out[16], ta, tb, tr; int cx, cy, pad[2]; double save[8]; } st_ __attribute__((aligned(16)));   /* (ta-cy: pica_vsjit.h's calls; save: its d8-d15) */
     __typeof__(st_) *const st = &st_;   /* (one look at the thread's storage: with -mtp=soft each is a call, 1.6% of the GX thread) */
     static const V4 ones = { 1, 1, 1, 1 };
     static const float k01[2] = { 0.f, 1.f };
-    const VjFn fn = vbd.jit;
+    const VjFn fn = D->jit;
     memset(st, 0, sizeof *st);   /* (once a batch: the code zeroes the temporaries and outputs it uses; the inputs each vertex sets are the same) */
     const float *src[24];
-    for (int k = 0; k < 24; k++) { const int s = vbd.sem[k]; src[k] = s >= 0 ? (const float *)&st->out[s >> 2] + (s & 3) : &k01[s == -1 ? 0 : 1]; }
-    int direct = vbd.nop >= 0;
+    for (int k = 0; k < 24; k++) { const int s = D->sem[k]; src[k] = s >= 0 ? (const float *)&st->out[s >> 2] + (s & 3) : &k01[s == -1 ? 0 : 1]; }
+    int direct = D->nop >= 0;
     if (direct) {
         uint32_t seen = 0;
-        for (int a = 0; a < vbd.nattr; a++) { if (seen >> vbd.in[a] & 1) direct = 0; seen |= 1u << vbd.in[a]; }
-        if (direct) for (int a = 0; a < vbd.nattr; a++) st->in[vbd.in[a]] = vbd.def[a];
+        for (int a = 0; a < D->nattr; a++) { if (seen >> D->in[a] & 1) direct = 0; seen |= 1u << D->in[a]; }
+        if (direct) for (int a = 0; a < D->nattr; a++) st->in[D->in[a]] = D->def[a];
     }
     for (uint32_t i = 0; i < n; i++) {
-        if (vbd.nop < 0) for (int a = 0; a < vbd.nattr; a++) st->in[vbd.in[a]] = imm_v[index[i]][a];
+        if (D->nop < 0) for (int a = 0; a < D->nattr; a++) st->in[D->in[a]] = imm_v[index[i]][a];
         else if (direct) {
-            for (int o = 0; o < vbd.nop; o++) {
-                const FetchOp *f = &vbd.op[o];
-                fetch_attr(&st->in[vbd.in[f->dst]], g_mem + f->addr + index[i] * f->stride, f->type, f->n);
+            for (int o = 0; o < D->nop; o++) {
+                const FetchOp *f = &D->op[o];
+                fetch_attr(&st->in[D->in[f->dst]], g_mem + f->addr + index[i] * f->stride, f->type, f->n);
             }
         } else {
             V4 at[16];
-            memcpy(at, vbd.def, (size_t)vbd.nattr * sizeof(V4));
-            for (int o = 0; o < vbd.nop; o++) {
-                const FetchOp *f = &vbd.op[o];
+            memcpy(at, D->def, (size_t)D->nattr * sizeof(V4));
+            for (int o = 0; o < D->nop; o++) {
+                const FetchOp *f = &D->op[o];
                 fetch_attr(&at[f->dst], g_mem + f->addr + index[i] * f->stride, f->type, f->n);
             }
-            for (int a = 0; a < vbd.nattr; a++) st->in[vbd.in[a]] = at[a];
+            for (int a = 0; a < D->nattr; a++) st->in[D->in[a]] = at[a];
         }
         if (dump && i < VB) memcpy(dump_in[i], st->in, sizeof st->in);
-        fn(st, cf, pica_regs, vs_swz, vs_dmask, &ones);
+        fn(st, C, regs, vs_swz, vs_dmask, &ones);
         Vtx v;
         v.pos = (V4){ *src[0], *src[1], *src[2], *src[3] };
         v.col = (V4){ fminf(fabsf(*src[8]), 1), fminf(fabsf(*src[9]), 1), fminf(fabsf(*src[10]), 1), fminf(fabsf(*src[11]), 1) };
@@ -812,7 +814,10 @@ static void shade_jit(const uint32_t *index, const uint32_t *slot, uint32_t n, V
         v.uv[2][0] = *src[22]; v.uv[2][1] = *src[23]; v.tw = *src[16];
         v.quat = (V4){ *src[4], *src[5], *src[6], *src[7] };
         v.view[0] = *src[18]; v.view[1] = *src[19]; v.view[2] = *src[20];
-        to[slot[i]] = v;
+#ifdef __SWITCH__
+        v.pos.x *= D->sx; v.pos.y *= D->sy;
+#endif
+        to[slot ? slot[i] : i] = v;
     }
     if (dump && n) vs_dump(fn, &dump_in[0][0], n < VB ? n : VB);
 }
@@ -836,38 +841,40 @@ static inline float32x4_t fetch4(const uint8_t *p, int type, int n) {
     default: return vreinterpretq_f32_u8(load_upto(p, (uint32_t)n * 4));
     }
 }
-static void shade_jit(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to);
 /* the vertices four at a time (pica_vsjit4.h): each attribute read for four and turned over into its components, the
    outputs turned back into the four's Vtx; four its code gives back, one at a time */
-static void shade_four(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
+/* D, C, regs: the draw's set-up, float uniforms and registers (bools and ints), its own copies when the draw is shaded
+   later (aq_shade); index: the vertices' numbers, or NULL: base and on. The n vertices go to to[0] and on. */
+static void shade_four(const VbDraw *D, const V4 *C, const uint32_t *regs, const uint32_t *index, uint32_t base, uint32_t n, Vtx *to) {
     float blk[V4_BLOCK / 4] __attribute__((aligned(16)));
     static const float zeros[4] __attribute__((aligned(16))) = { 0, 0, 0, 0 }, k1111[4] __attribute__((aligned(16))) = { 1, 1, 1, 1 };
-    const V4Fn fn = vbd.jit4; const uint32_t inmask = vbd.inmask;
-    for (int k = 0; k < vbd.nconst; k++) for (int c = 0; c < 4; c++) vst1q_f32(blk + vbd.con[k].reg * 16 + c * 4, vdupq_n_f32(vbd.con[k].v[c]));
+    const V4Fn fn = D->jit4; const uint32_t inmask = D->inmask;
+    for (int k = 0; k < D->nconst; k++) for (int c = 0; c < 4; c++) vst1q_f32(blk + D->con[k].reg * 16 + c * 4, vdupq_n_f32(D->con[k].v[c]));
     const float *src[24];
-    for (int k = 0; k < 24; k++) { const int s = vbd.sem[k]; src[k] = s >= 0 ? blk + V4_OUT / 4 + s * 4 : s == -1 ? zeros : k1111; }
+    for (int k = 0; k < 24; k++) { const int s = D->sem[k]; src[k] = s >= 0 ? blk + V4_OUT / 4 + s * 4 : s == -1 ? zeros : k1111; }
     const float32x4_t one = vdupq_n_f32(1.f);
     for (uint32_t i = 0; i < n; i += 4) {
         const uint32_t left = n - i < 4 ? n - i : 4;
-        const uint32_t v[4] = { index[i], index[i + (left > 1 ? 1 : 0)], index[i + (left > 2 ? 2 : left - 1)], index[i + (left > 3 ? 3 : left - 1)] };
-        if (vbd.nop < 0) {
-            for (int a = 0; a < vbd.nattr; a++) {
-                const int r = vbd.in[a]; if (!(inmask >> r & 1)) continue;
+        const uint32_t i1 = i + (left > 1 ? 1 : 0), i2 = i + (left > 2 ? 2 : left - 1), i3 = i + (left > 3 ? 3 : left - 1);
+        const uint32_t v[4] = { index ? index[i] : base + i, index ? index[i1] : base + i1, index ? index[i2] : base + i2, index ? index[i3] : base + i3 };
+        if (D->nop < 0) {
+            for (int a = 0; a < D->nattr; a++) {
+                const int r = D->in[a]; if (!(inmask >> r & 1)) continue;
                 float32x4_t x = vld1q_f32(&imm_v[v[0]][a].x), y = vld1q_f32(&imm_v[v[1]][a].x), z = vld1q_f32(&imm_v[v[2]][a].x), w = vld1q_f32(&imm_v[v[3]][a].x);
                 TURN4(x, y, z, w);
                 float *d = blk + r * 16; vst1q_f32(d, x); vst1q_f32(d + 4, y); vst1q_f32(d + 8, z); vst1q_f32(d + 12, w);
             }
-        } else for (int o = 0; o < vbd.nfetch; o++) {
-            const uint8_t *base = g_mem + vbd.fet[o].addr; const uint32_t st = vbd.fet[o].stride; const int type = vbd.fet[o].type, nc = vbd.fet[o].n;
-            float32x4_t x = fetch4(base + v[0] * st, type, nc), y = fetch4(base + v[1] * st, type, nc), z = fetch4(base + v[2] * st, type, nc), w = fetch4(base + v[3] * st, type, nc);
+        } else for (int o = 0; o < D->nfetch; o++) {
+            const uint8_t *from = g_mem + D->fet[o].addr; const uint32_t st = D->fet[o].stride; const int type = D->fet[o].type, nc = D->fet[o].n;
+            float32x4_t x = fetch4(from + v[0] * st, type, nc), y = fetch4(from + v[1] * st, type, nc), z = fetch4(from + v[2] * st, type, nc), w = fetch4(from + v[3] * st, type, nc);
             TURN4(x, y, z, w);
-            float *d = blk + vbd.fet[o].reg * 16;
+            float *d = blk + D->fet[o].reg * 16;
             vst1q_f32(d, x); if (nc > 1) vst1q_f32(d + 4, y); if (nc > 2) vst1q_f32(d + 8, z); if (nc > 3) vst1q_f32(d + 12, w);
         }
-        if (__builtin_expect(fn(blk, cf), 0)) { shade_jit(index + i, slot + i, left, to); continue; }
+        if (__builtin_expect(fn(blk, (const void *)C), 0)) { shade_jit(D, C, regs, v, NULL, left, to + i); continue; }
         #define S4(k) vld1q_f32(src[k])
         #define C4_(k) vminnmq_f32(vabsq_f32(vld1q_f32(src[k])), one)
-        float32x4_t p[4] = { S4(0), S4(1), S4(2), S4(3) }, col[4] = { C4_(8), C4_(9), C4_(10), C4_(11) }, uv[4] = { S4(12), S4(13), S4(14), S4(15) },
+        float32x4_t p[4] = { vmulq_n_f32(S4(0), D->sx), vmulq_n_f32(S4(1), D->sy), S4(2), S4(3) }, col[4] = { C4_(8), C4_(9), C4_(10), C4_(11) }, uv[4] = { S4(12), S4(13), S4(14), S4(15) },
                     m[4] = { S4(22), S4(23), S4(16), S4(4) }, q[4] = { S4(5), S4(6), S4(7), S4(18) };
         TURN4(p[0], p[1], p[2], p[3]); TURN4(col[0], col[1], col[2], col[3]); TURN4(uv[0], uv[1], uv[2], uv[3]);
         TURN4(m[0], m[1], m[2], m[3]); TURN4(q[0], q[1], q[2], q[3]);
@@ -877,7 +884,7 @@ static void shade_four(const uint32_t *index, const uint32_t *slot, uint32_t n, 
         #undef C4_
         _Static_assert(sizeof(Vtx) == 88 && offsetof(Vtx, col) == 16 && offsetof(Vtx, uv) == 32 && offsetof(Vtx, tw) == 56 && offsetof(Vtx, quat) == 60 && offsetof(Vtx, view) == 76, "Vtx");
         for (uint32_t k = 0; k < left; k++) {
-            float *d = (float *)&to[slot[i + k]];
+            float *d = (float *)&to[i + k];
             vst1q_f32(d, p[k]); vst1q_f32(d + 4, col[k]); vst1q_f32(d + 8, uv[k]); vst1q_f32(d + 12, m[k]); vst1q_f32(d + 16, q[k]); vst1_f32(d + 20, last[k]);
         }
     }
@@ -1632,6 +1639,7 @@ static void pool_opts(void) {
     const char *e = getenv("PWR_POOL_SPIN_US"); pool_spin_us = e ? atoi(e) : 200; if (pool_spin_us < 0) pool_spin_us = 0;
     e = getenv("PWR_POOL_MIN"); pool_min = e ? atoi(e) : pool_spin_us ? 32 : 128; if (pool_min < 1) pool_min = 1;
 }
+static int aq_ready(void), aq_work(int id);   /* (below: the draws shaded while the GX thread goes on) */
 static double pool_us(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3; }
 static void *pool_worker(void *arg) {
     int id = (int)(intptr_t)arg; unsigned seen = 0;
@@ -1640,30 +1648,36 @@ static void *pool_worker(void *arg) {
     pool_opts();
     for (;;) {
         unsigned g = atomic_load(&pool_gen_a);
-        if (g == seen && pool_spin_us) {
+        if (g == seen && pool_spin_us && !aq_ready()) {
             const double t0 = pool_us();
-            while ((g = atomic_load(&pool_gen_a)) == seen && pool_us() - t0 < pool_spin_us) sched_yield();
+            while ((g = atomic_load(&pool_gen_a)) == seen && !aq_ready() && pool_us() - t0 < pool_spin_us) sched_yield();
         }
-        if (g == seen) {   /* asleep until the next job */
+        if (g == seen && !aq_ready()) {   /* asleep until the next job */
             pthread_mutex_lock(&PM);
             atomic_fetch_add(&pool_sleepers, 1);
-            while ((g = atomic_load(&pool_gen_a)) == seen) pthread_cond_wait(&pool_start, &PM);
+            while ((g = atomic_load(&pool_gen_a)) == seen && !aq_ready()) pthread_cond_wait(&pool_start, &PM);
             atomic_fetch_sub(&pool_sleepers, 1);
             pthread_mutex_unlock(&PM);
         }
-        seen = g;
-        pool_job(id, pool_n);
-        atomic_fetch_sub(&pool_left_a, 1);
+        if (g != seen) {
+            seen = g;
+            pool_job(id, pool_n);
+            atomic_fetch_sub(&pool_left_a, 1);
+        }
+        while (atomic_load(&pool_gen_a) == seen && aq_work(id)) ;   /* (a job the GX thread waits for goes first) */
     }
     return NULL;
 }
-static void pool_run(JobFn job) {
+static void pool_begin(void) {
     if (!pool_n) {
         pool_opts();
         const char *e = getenv("PWR_GPU_THREADS"); pool_n = e ? atoi(e) : k_cpu_threads() < 4 ? k_cpu_threads() : 4;
         if (pool_n < 1) pool_n = 1; if (pool_n > 32) pool_n = 32;
         for (int i = 1; i < pool_n; i++) { pthread_t t; pthread_create(&t, NULL, pool_worker, (void *)(intptr_t)i); pthread_detach(t); }
     }
+}
+static void pool_run(JobFn job) {
+    pool_begin();
     if (pool_n == 1) { job(0, 1); return; }
     pool_job = job;
     atomic_store(&pool_left_a, pool_n - 1);
@@ -1710,7 +1724,13 @@ static void pool_run(JobFn job) {
 /* vertex cache: slot = index (indexed draws) or position in the draw (arrays); each slot is shaded once per draw */
 static Vtx vcache[65536];
 static unsigned long long shade_uniques[2];   /* vertices shaded: the top screen's, the bottom's (pica_sw_draw's line) */
+#ifdef __SWITCH__
+#define VRING (3 * 65536)
+static uint32_t vring[VRING], *vlist_index = vring;   /* (a draw shaded later keeps its list: the next one goes behind it) */
+static uint32_t vlist_slot[65536], nvlist;
+#else
 static uint32_t vlist_index[65536], vlist_slot[65536], nvlist;   /* what to shade this draw */
+#endif
 static uint32_t vstamp[65536], draw_stamp;
 int pica_slots_dense;
 
@@ -1741,7 +1761,7 @@ static void job_shade_(int id, int n) {
         if (n > 1 && !pool_shares()) {
             for (uint32_t i; (i = atomic_fetch_add(&shade_next, VB)) < nvlist;) {
                 const uint32_t k = nvlist - i < VB ? nvlist - i : VB;
-                if (vbd.jit4) shade_four(vlist_index + i, vlist_slot + i, k, vcache); else if (vbd.jit) shade_jit(vlist_index + i, vlist_slot + i, k, vcache); else shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
+                if (vbd.jit4) shade_four(&vbd, cf, pica_regs, vlist_index + i, 0, k, vcache + i); else if (vbd.jit) shade_jit(&vbd, cf, pica_regs, vlist_index + i, vlist_slot + i, k, vcache); else shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
                 if (check) vb_check(vlist_index + i, vlist_slot + i, k, vcache);
             }
             return;
@@ -1751,9 +1771,9 @@ static void job_shade_(int id, int n) {
         for (uint32_t i = lo; i < hi; i += VB) {
             const uint32_t k = hi - i < VB ? hi - i : VB;
 #ifdef __SWITCH__
-            if (vbd.jit4) shade_four(vlist_index + i, vlist_slot + i, k, vcache); else
+            if (vbd.jit4) shade_four(&vbd, cf, pica_regs, vlist_index + i, 0, k, vcache + i); else   /* (the slots are the list's places here) */
 #endif
-            if (vbd.jit) shade_jit(vlist_index + i, vlist_slot + i, k, vcache); else shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
+            if (vbd.jit) shade_jit(&vbd, cf, pica_regs, vlist_index + i, vlist_slot + i, k, vcache); else shade_batch(vlist_index + i, vlist_slot + i, k, vcache);
             if (check) vb_check(vlist_index + i, vlist_slot + i, k, vcache);
         }
         return;
@@ -1761,6 +1781,114 @@ static void job_shade_(int id, int n) {
 #endif
     for (uint32_t i = (uint32_t)id; i < nvlist; i += (uint32_t)n) vcache[vlist_slot[i]] = shade_vertex(vlist_index[i]);
 }
+
+#ifdef __SWITCH__
+/* ---- the draws' vertices, shaded while the GX thread goes on (2026-12-22) ----
+   A draw's vertices go straight to their place in the GPU's buffer (pica_gl_spot), so nothing here waits for them but the
+   GPU: the GX thread leaves the draw to the pool's workers with copies of what it is shaded with (the set-up, the
+   uniforms, the list of vertices) and goes on with the next commands. All of them are finished before the driver hands
+   any commands to the GPU (nx.c, around nvGpuChannelKickoff), before the list's end (the game may write its vertices
+   again after it), before a target goes back into the game's memory and before code is made (nx.c rf_nx_jit_put):
+   pica_shade_drain, whose caller helps. Before, every draw waited for its own: 60% of the shading and the copy of the
+   vertices were the GX thread's, a third of its time in a mission. PWR_VS_NO_ASYNC=1: as before. PWR_VS_CHECK=1 (a test):
+   each against vs_run's; 2: against the same code's vertices at the draw itself (was anything they are made from
+   written before they were shaded). */
+#define AQ_N 64u
+#define AQ_CHUNK 64u
+typedef struct {
+    VbDraw d; V4 c[96]; uint32_t uni[5];   /* (uni: registers 0x2B0-0x2B4) */
+    const uint32_t *index; uint32_t base, n; Vtx *to, *ref;
+    atomic_ullong next __attribute__((aligned(64)));   /* the draw's number << 32 | its next vertex to take */
+    atomic_uint left;                                  /* its vertices not shaded yet */
+} AqJob;
+static AqJob aq[AQ_N];
+static atomic_uint aq_put, aq_take, aq_done;   /* the draws given, the first with vertices to take, those known finished */
+static unsigned aq_draws, aq_verts, aq_waits; static uint64_t aq_wait_ticks; static atomic_uint aq_checked, aq_wrong;
+static int aq_check(void) { static int c = -1; if (c < 0) { const char *e = getenv("PWR_VS_CHECK"); c = e ? atoi(e) ? atoi(e) : 1 : 0; } return c; }
+static int aq_on(void) { static int on = -1; if (on < 0) on = getenv("PWR_VS_NO_ASYNC") == NULL && getenv("PWR_GX_HAZARD") == NULL && getenv("PWR_DRAWDBG") == NULL; return on; }
+static int aq_ready(void) { return atomic_load(&aq_take) != atomic_load(&aq_put); }
+static int aq_work(int id) {   /* some vertices of the first draw that has any left; 0: none */
+    for (;;) {
+        unsigned t = atomic_load(&aq_take);
+        if (t == atomic_load(&aq_put)) return 0;
+        AqJob *j = &aq[t % AQ_N];
+        unsigned long long v = atomic_load(&j->next);
+        const unsigned num = (unsigned)(v >> 32);
+        if (num != t) { if ((int)(num - t) > 0) atomic_compare_exchange_strong(&aq_take, &t, t + 1); continue; }   /* (finished, its place taken again) */
+        const uint32_t at = (uint32_t)v, n = j->n;
+        if (at >= n) { atomic_compare_exchange_strong(&aq_take, &t, t + 1); continue; }
+        if (!atomic_compare_exchange_strong(&j->next, &v, v + AQ_CHUNK)) continue;   /* (it was still that draw: n too) */
+        const uint32_t k = n - at < AQ_CHUNK ? n - at : AQ_CHUNK;
+        const uint64_t t0 = tick_now();
+        shade_four(&j->d, j->c, (const uint32_t *)((uintptr_t)j->uni - 0x2B0 * 4), j->index ? j->index + at : NULL, j->base + at, k, j->to + at);
+        if (id) atomic_fetch_add(&shade_ticks_pool, tick_now() - t0); else shade_ticks[0] += tick_now() - t0;
+        if (j->ref && atomic_load(&j->left) == k) {   /* (the last ones, or nearly: the others' are looked at as they are) */
+            const unsigned c = atomic_fetch_add(&aq_checked, 1) + 1;
+            __asm__ volatile("dmb ish" ::: "memory");
+            if (memcmp(j->to, j->ref, (size_t)n * sizeof(Vtx)) && atomic_fetch_add(&aq_wrong, 1) < 8) fprintf(stderr, "vscheck: a draw of %u vertices changed before it was shaded\n", n);
+            if (c % 20000 == 0) fprintf(stderr, "vscheck: %u draws looked at again, %u differ\n", c, atomic_load(&aq_wrong));
+            free(j->ref); j->ref = NULL;
+        }
+        __asm__ volatile("dmb oshst" ::: "memory");   /* (the GPU's buffer, before anyone hears of it) */
+        atomic_fetch_sub(&j->left, k);
+        return 1;
+    }
+}
+void pica_shade_drain(void) {   /* every draw given so far is shaded (any thread) */
+    const unsigned to = atomic_load(&aq_put); unsigned t = atomic_load(&aq_done);
+    if (t == to) return;
+    extern int pica_gl_mine(void); const int id = pica_gl_mine() ? 0 : 9;
+    const uint64_t t0 = tick_now(); int waited = 0;
+    for (; (int)(to - t) > 0; t++) {
+        AqJob *j = &aq[t % AQ_N];
+        while ((unsigned)(atomic_load(&j->next) >> 32) == t && atomic_load(&j->left)) { waited = 1; if (!aq_work(id)) sched_yield(); }
+    }
+    unsigned d = atomic_load(&aq_done); while ((int)(to - d) > 0 && !atomic_compare_exchange_weak(&aq_done, &d, to)) ;
+    __asm__ volatile("dsb sy" ::: "memory");
+    if (waited && !id) { aq_waits++; aq_wait_ticks += tick_now() - t0; }
+}
+/* the draw's vertices (vbd, cf and the registers as they are now) into to, soon. GX thread */
+static void aq_shade(Vtx *to, const uint32_t *index, uint32_t base, uint32_t n) {
+    const unsigned num = atomic_load(&aq_put);
+    AqJob *j = &aq[num % AQ_N];
+    while (atomic_load(&j->left)) if (!aq_work(0)) sched_yield();
+    atomic_store(&j->next, (unsigned long long)num << 32 | 0x80000000u);   /* (a worker that still has the old draw in mind takes nothing) */
+    VbDraw *d = &j->d;
+    memcpy(d->op, vbd.op, (size_t)vbd.nop * sizeof vbd.op[0]); memcpy(d->def, vbd.def, (size_t)vbd.nattr * sizeof vbd.def[0]);
+    memcpy(d->in, vbd.in, sizeof vbd.in); memcpy(d->sem, vbd.sem, sizeof vbd.sem);
+    memcpy(d->con, vbd.con, (size_t)vbd.nconst * sizeof vbd.con[0]); memcpy(d->fet, vbd.fet, (size_t)vbd.nfetch * sizeof vbd.fet[0]);
+    d->on = 1; d->nop = vbd.nop; d->nattr = vbd.nattr; d->jit = vbd.jit; d->jit4 = vbd.jit4; d->inmask = vbd.inmask; d->nconst = vbd.nconst; d->nfetch = vbd.nfetch;
+    d->sx = vbd.sx; d->sy = vbd.sy;
+    memcpy(j->c, cf, 96 * sizeof(V4));
+    for (uint32_t i = 0; i < 5; i++) j->uni[i] = R(0x2B0 + i);
+    j->index = index; j->base = base; j->n = n; j->to = to; free(j->ref); j->ref = NULL;
+    if (aq_check() == 2 && (j->ref = malloc((size_t)n * sizeof(Vtx)))) shade_four(&vbd, cf, pica_regs, index, base, n, j->ref);
+    atomic_store(&j->left, n);
+    atomic_store(&j->next, (unsigned long long)num << 32);
+    atomic_store(&aq_put, num + 1);   /* (seq_cst: a worker going to sleep sees it, or is seen asleep) */
+    /* one sleeper woken a draw, and never waited for (the lock taken by a worker just waking or going to sleep: the next
+       draw wakes it, or whoever drains does its share; waiting for it was 6% of this thread) */
+    if (atomic_load(&pool_sleepers) && !pthread_mutex_trylock(&PM)) { pthread_cond_signal(&pool_start); pthread_mutex_unlock(&PM); }
+    aq_draws++; aq_verts += n;
+}
+/* the 16-bit indices' lowest and highest */
+static void idx_range(const uint16_t *p, uint32_t n, uint32_t *lo, uint32_t *hi) {
+    uint32_t i = 0; uint16_t a = 0xffff, z = 0;
+    if (n >= 16) {
+        uint16x8_t l = vdupq_n_u16(0xffff), h = vdupq_n_u16(0);
+        for (; i + 16 <= n; i += 16) { const uint16x8_t x = vld1q_u16(p + i), y = vld1q_u16(p + i + 8); l = vminq_u16(l, vminq_u16(x, y)); h = vmaxq_u16(h, vmaxq_u16(x, y)); }
+        a = vminvq_u16(l); z = vmaxvq_u16(h);
+    }
+    for (; i < n; i++) { if (p[i] < a) a = p[i]; if (p[i] > z) z = p[i]; }
+    *lo = a; *hi = z;
+}
+/* index lists seen before: how many different vertices they name (PLACE counted them). Where that is nearly the whole
+   range from the lowest to the highest, the range is shaded as it is and the list goes to the GPU as it is. */
+typedef struct { uint32_t ib, n, lo, hi, uniq; } IdxSeen;
+static IdxSeen idx_seen[1024];
+static IdxSeen *idx_seen_at(uint32_t ib, uint32_t n) { return &idx_seen[(ib * 2654435761u ^ n * 40503u) >> 12 & 1023]; }
+static unsigned long long idx_ranged, idx_placed;   /* (the 10 s line) */
+#endif
 
 /* Samus Returns' single screen in play: the game's own interface on the top screen (its message boxes: "Save your
    progress?", "Use the Teleport Station?", an item's name) at its own shape in a wider view. The game draws it without
@@ -2193,6 +2321,9 @@ void pica_sw_draw(int indexed) {
         fprintf(stderr, "pica: draws in the last %.1f s: the bottom screen's %u (%llu vertices) took %.0f ms of the GX thread, %.0f%% of all draws' %.0f ms; the others %u (%llu vertices); shaded: %llu + %llu vertices, %.0f ms on this thread, %.0f on the helpers\n",
                 (t1 - last) / 1e9, draws[1], (unsigned long long)verts[1], ns[1] / 1e6, all > 0 ? 100.0 * ns[1] / all : 0.0, all / 1e6, draws[0], (unsigned long long)verts[0],
                 (unsigned long long)shade_uniques[1], (unsigned long long)shade_uniques[0], shade_ticks[0] / 19200.0, atomic_load(&shade_ticks_pool) / 19200.0);
+        fprintf(stderr, "pica: shaded beside the GX thread: %u draws, %u vertices; it waited for them %u times, %.0f ms; indices as they are %llu, looked up %llu\n",
+                aq_draws, aq_verts, aq_waits, aq_wait_ticks / 19200.0, idx_ranged, idx_placed);
+        aq_draws = aq_verts = aq_waits = 0; aq_wait_ticks = 0; idx_ranged = idx_placed = 0;
         shade_uniques[0] = shade_uniques[1] = 0; shade_ticks[0] = 0; atomic_store(&shade_ticks_pool, 0);
         memset(ns, 0, sizeof ns); memset(draws, 0, sizeof draws); memset(verts, 0, sizeof verts); last = t1;
     }
@@ -2283,6 +2414,20 @@ void pica_sw_draw(int indexed) {
     static uint64_t vplace[65536];
     if (draw_stamp == 1) memset(vplace, 0, sizeof vplace);   /* (the stamps came round) */
     pica_slots_dense = 1;
+    /* straight into the GPU's buffer, when nobody here looks at the shaded vertices (pica_top_ui_scale, the boxes) */
+    extern int pica_gl_spot_fits(uint32_t nv, uint32_t n);
+    extern Vtx *pica_gl_spot(uint32_t nv, uint32_t n, const uint16_t *as_is, uint32_t lo, int in_order, float *sx, float *sy);
+    int direct = aq_on() && n && !imm_active && !force_dd && !pica_force_cpu_shade && pica_vk_enabled() && !pica_vk_gpu_vs() && pica_gl_spot_fits(n, n) && !pica_top_ui();
+    if (direct) { vb_draw(); direct = vbd.on && vbd.jit4 && vbd.nop >= 0; }
+    if (vlist_index + 65536 > vring + VRING) { pica_shade_drain(); vlist_index = vring; }
+    uint32_t lo = 0, hi = 0; int ranged = 0; IdxSeen *was = NULL;
+    if (direct && indexed && idx16 && !(ibase & 1)) {
+        idx_range((const uint16_t *)(g_mem + ibase), n, &lo, &hi);
+        was = idx_seen_at(ibase, n);
+        ranged = was->ib == ibase && was->n == n && was->lo == lo && was->hi == hi && hi - lo < n && (hi - lo + 1 - was->uniq) * 10 <= n;
+    }
+    if (direct && (ranged || !indexed)) nvlist = ranged ? hi - lo + 1 : n;
+    else
     if (!indexed) { for (uint32_t i = 0; i < n; i++) { idx[i] = i; vlist_index[i] = first + i; vlist_slot[i] = i; } nvlist = n; }
     else {
         const uint64_t mark = (uint64_t)draw_stamp << 32;
@@ -2293,6 +2438,31 @@ void pica_sw_draw(int indexed) {
         const uint8_t *ip = g_mem + ibase;
         if (idx16) PLACE(((const uint16_t *)ip)[i]) else PLACE(ip[i])
         #undef PLACE
+        if (was) *was = (IdxSeen){ ibase, n, lo, hi, nvlist };
+        idx_placed += n;
+    }
+    if (direct) {
+        const int listed = indexed && !ranged; const uint32_t base = ranged ? lo : first;
+        if (ranged) idx_ranged += n;
+        shade_uniques[fb_w == 240 && fb_h == 320] += nvlist;
+        Vtx *to = pica_gl_spot(nvlist, n, ranged ? (const uint16_t *)(g_mem + ibase) : NULL, lo, !indexed, &vbd.sx, &vbd.sy);
+        if (!to) return;   /* (left out) */
+        pool_begin();
+        if (nvlist < (uint32_t)pool_min || pool_n == 1) { const uint64_t t0 = tick_now(); shade_four(&vbd, cf, pica_regs, listed ? vlist_index : NULL, base, nvlist, to); shade_ticks[0] += tick_now() - t0; }
+        else { aq_shade(to, listed ? vlist_index : NULL, base, nvlist); }
+        if (aq_check() == 1) {
+            pica_shade_drain();
+            static unsigned checked, wrong;
+            for (uint32_t i = 0; i < nvlist; i++) {
+                Vtx want = shade_vertex(listed ? vlist_index[i] : base + i); want.pos.x *= vbd.sx; want.pos.y *= vbd.sy;
+                int differs = 0; for (int k = 0; k < (int)(sizeof want / 4); k++) { const float x = ((const float *)&want)[k], y = ((const float *)&to[i])[k]; if (!(x == y || (x != x && y != y))) differs = 1; }
+                if (differs && wrong++ < 8) fprintf(stderr, "vscheck: program %03x vertex %u differs\n", R(0x2BA) & 0xffff, listed ? vlist_index[i] : base + i);
+                if (++checked % 1000000 == 0) fprintf(stderr, "vscheck: %u vertices both ways, %u differ\n", checked, wrong);
+            }
+        }
+        pica_vk_draw(vcache, vlist_index, vlist_slot, nvlist, idx, n, topo);
+        if (listed) vlist_index += nvlist;
+        return;
     }
 #else
     for (uint32_t i = 0; i < n; i++) {

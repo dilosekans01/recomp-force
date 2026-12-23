@@ -34,6 +34,7 @@ void pica_gl_sync_ready(void);
 void pica_gl_discard_range(uint32_t start, uint32_t end);
 void pica_gl_alias_discard(uint32_t start, uint32_t end);
 void pica_gl_covered(uint32_t start, uint32_t end, int nobody);
+int  pica_gl_shift(uint32_t lo, uint32_t hi, uint32_t by);
 int  pica_gl_map_keep(uint32_t addr, uint32_t w, uint32_t h);
 int  pica_gl_map_valid(void);
 int  pica_gl_bottom_left_out(void);   /* this frame's bottom screen is not drawn (pica_sw.c) */

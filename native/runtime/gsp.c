@@ -213,6 +213,7 @@ static void hazard_check(void) {   /* (under G, the worker idle, a new top scree
     hz_n = 0; frames++; changed_frames += changed != 0;
     if (frames % 200 == 0) fprintf(stderr, "hazard: %u frames, %llu ranges read (%llu MB), %u frames with a range written after its drawing\n", frames, ranges, bytes >> 20, changed_frames);
 }
+static int pace_due;   /* (under G) the game's last picture was taken, its next frame not begun (frame_pace) */
 static unsigned gx_since_swap;   /* GX commands done since the game's last new top screen was taken (under G) */
 static int gx_busy;   /* the worker holds a popped command (under G) */
 static void take_fb_info(int screen) {
@@ -227,7 +228,7 @@ static void take_fb_info(int screen) {
         screens[screen].format = rd32(e + 16) & 7; screens[screen].valid = 1;
         wr8(base + 1, 0);
         screen_from_regs = 0;   /* per-frame swaps through shared memory take over from the initial LCD registers */
-        if (screen == 0) { if (hz_on > 1) hz_closed = 1; else if (!gx_busy) hazard_check(); gx_since_swap = 0; g_gsp_top_swaps++; frame_time_note(); } else g_gsp_bottom_swaps++;
+        if (screen == 0) { if (hz_on > 1) hz_closed = 1; else if (!gx_busy) hazard_check(); gx_since_swap = 0; pace_due = 1; g_gsp_top_swaps++; frame_time_note(); } else g_gsp_bottom_swaps++;
     }
 }
 
@@ -306,6 +307,26 @@ static int gx_queued(void) {   /* under G: the commands waiting for the worker *
     for (int q = 0; shmem && shmem->addr && q < nthreads; q++) n += rd8(sh() + 0x801u + 0x200u * (uint32_t)q);
     return n;
 }
+/* A frame's last draws under way, only its copies to the screens after them (Federation Force: the HUD's list, 1.7 ms): the
+   VBlank held back is given then, not at the end. The game then does what it does between a VBlank and its next frame's first
+   command (1 to 1.5 ms on the Switch, the GX thread idle meanwhile) beside those draws, and is held at that command until
+   they are done (frame_wait), so nothing of the frame after is written over what they read (PWR_GX_HAZARD=3 checks it). The
+   frame's picture is still taken when it is done. PWR_GX_EARLY=0: at the end, as before (2026-12-22) */
+static int gx_last_draws, vblank_early;   /* (under G) such draws under way or done; a VBlank given so, the picture not taken yet */
+static int last_draws(const uint32_t *w) {   /* w: the command about to run */
+    static int on = -1; if (on < 0) { const char *e = getenv("PWR_GX_EARLY"); on = !e || atoi(e); }
+    if (!on || !ahead_on || (w[0] & 0xff) != 0x01 || ahead_r == ahead_w || gx_queued() != (int)(ahead_w - ahead_r)) return 0;
+    for (unsigned i = ahead_r; i != ahead_w; i++) if ((ahead[i % AHEAD_MAX].w[0] & 0xff) != 0x03) return 0;
+    for (int t = 0; shmem && shmem->addr && t < nthreads; t++) if (rd8(sh() + 0x201u + 0x80u * (uint32_t)t)) return 1;   /* (its picture handed over already) */
+    return 0;
+}
+static void vblank_give_early(void) {
+    GXT("vblank (early, beside the last draws)\n");
+    vblank_held = 0; vblank_early = 1; gxs_late++;
+    stereo_slider();
+    { extern void uds_shared_page(void); uds_shared_page(); }
+    push_irq(GSP_IRQ_VBLANK_TOP); push_irq(GSP_IRQ_VBLANK_BOTTOM);
+}
 void gsp_ahead_line(void) {
     pthread_mutex_lock(&G);
     fprintf(stderr, "gx: frames told ahead %u, not %u; the game's file reads %u (%llu KB)\n", ahead_frames[1], ahead_frames[0], ahead_reads, ahead_read_bytes >> 10);
@@ -318,6 +339,7 @@ int gsp_frame_open(void) {
     const int drawing = gx_busy || gx_queued();
     int open = drawing || gx_since_swap;
     for (int t = 0; open && shmem && shmem->addr && t < nthreads; t++) if (rd8(sh() + 0x201u + 0x80u * (uint32_t)t)) open = ahead_on && drawing;
+    if (gx_last_draws && !vblank_early) open = 0;   /* (its VBlank is given beside its last draws) */
     pthread_mutex_unlock(&G);
     return open;
 }
@@ -335,6 +357,7 @@ void gsp_vblank(void) {
         static int maxlag = -1; if (maxlag < 0) { const char *e = getenv("PWR_GX_MAXLAG"); maxlag = e ? atoi(e) : 1; }
         const int lag = gx_busy + gx_queued();
         gxs_vb++;
+        if (maxlag > 0 && lag > 0 && ahead_on && gx_last_draws && !vblank_early) { vblank_give_early(); pthread_mutex_unlock(&G); return; }
         if (maxlag > 0 && lag > (ahead_on ? 0 : maxlag)) { GXT("vblank held (lag %d)\n", lag); vblank_held = 1; gxs_held++; pthread_mutex_unlock(&G); return; }
     }
     GXT("vblank\n");
@@ -646,6 +669,31 @@ static void frame_wait(void) {   /* under G, let go meanwhile */
     k_wait_outside_end();
     pthread_mutex_lock(&G);
 }
+/* A frame's first command comes a frame's time after the last one's at the earliest. The game waits for a VBlank between two,
+   but one that takes nearly its whole time has had its VBlank meanwhile, and only its own limit (14.7 ms) was left: once
+   Federation Force's menus took 14 ms, it made 67 frames a second for a display that shows 60 (2026-12-22). One up to half a
+   frame late is made up for by the next. PWR_FRAME_PACE=0: not held */
+static void frame_pace(void) {   /* under G, let go meanwhile */
+    static int on = -1; if (on < 0) { const char *e = getenv("PWR_FRAME_PACE"); on = !e || atoi(e); }
+    if (!on || !ahead_on || !pace_due) return;   /* (the worker may have the frame's first command already: the rest waits) */
+    pace_due = 0;
+    extern int main_frame_rate(void); extern int rf_nx_vsync(double *period, double *vblank);
+    static double next; double period = 1.0 / 60, vblank;
+    if (!rf_nx_vsync(&period, &vblank) || period < 1.0 / 70 || period > 1.0 / 50) period = 1.0 / 60;
+    if (main_frame_rate() < 60) period *= 2;
+    double now = gxs_now() * 1e-9;
+    if (next > now + 0.0001 && next <= now + period) {
+        GXT("pace: held %.1f ms\n", (next - now) * 1e3);
+        const uint64_t ns = (uint64_t)((next - now) * 1e9);
+        pthread_mutex_unlock(&G);
+        k_wait_outside_begin("a frame's time since its last frame");
+        const struct timespec nap = { 0, (long)ns }; nanosleep(&nap, NULL);
+        k_wait_outside_end();
+        pthread_mutex_lock(&G);
+        now = gxs_now() * 1e-9;
+    }
+    next = (now - next > period / 2 || next > now + period ? now : next) + period;
+}
 /* fs.c, before a read into the game's memory (without the kernel's lock) */
 void gsp_game_reads(uint32_t size) {
     pthread_mutex_lock(&G);
@@ -684,6 +732,21 @@ static uint32_t copy_pair(const uint32_t *w, uint32_t ow, uint32_t og) {
     if ((n[0] & 0xff) != 0x04 || n[2] != w[2] + ow || (n[5] & 0xffff) * 16 != og || (n[5] >> 16) * 16 != ow || n[3] != rows * og) return 0;
     const uint32_t iw = (n[4] & 0xffff) * 16, ig = (n[4] >> 16) * 16, span = iw ? n[3] + n[3] / iw * ig : n[3];
     return n[1] < w[2] + all && w[2] < n[1] + span ? 0 : all;   /* (not when it reads there) */
+}
+/* a TextureCopy without gaps to just past where it read, and the ones queued after it each a piece further down: a picture
+   moved up in memory, its last piece first. The pieces, this one too, and where the lowest reads (pica_gl.c pica_gl_shift) */
+static int copy_run(const uint32_t *w, uint32_t *lo) {
+    if (!w[3] || w[2] != w[1] + w[3] || w[4] >> 16 || w[5] >> 16) return 0;
+    int n = 1; uint32_t at = w[1];
+    pthread_mutex_lock(&G);
+    for (unsigned i = ahead_r; i != ahead_w; i++, n++) {
+        const uint32_t *x = ahead[i % AHEAD_MAX].w;
+        if ((x[0] & 0xff) != 0x04 || x[1] != at - w[3] || x[2] != at || x[3] != w[3] || x[4] >> 16 || x[5] >> 16) break;
+        at = x[1];
+    }
+    pthread_mutex_unlock(&G);
+    *lo = at;
+    return n;
 }
 /* Federation Force's right eye, whose draws are left out (pica.c): nor are the copies of its picture, which has nothing in
    it, made: the glow's steps down from it and the copy to its framebuffer, which nobody sees (2 ms of a frame of a
@@ -785,6 +848,17 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         break;
     }
     case 0x04:
+        {   /* the pieces of a picture moved in memory: all done at the first */
+            static int left; static uint32_t next, lo;
+            if (left > 0 && w[1] == next) { left--; next -= w[3]; }
+            else { left = copy_run(w, &lo); left = left > 1 && pica_vk_shift(lo, w[1] + w[3], w[3]) ? left - 1 : -1; next = w[1] - w[3]; }
+            if (left >= 0) {
+                pica_vk_scanout_invalidate(w[2], w[2] + w[3]);
+                if (pica_gpu_wrote_recently(w[1], w[1] + w[3])) pica_gpu_wrote(w[2], w[2] + w[3]);
+                irq = GSP_IRQ_PPF; break;
+            }
+            left = 0;
+        }
         if (getenv("PWR_GX_COPYLOG")) {   /* each distinct TextureCopy once: addresses, size, line width/gap, flags */
             static uint32_t seen[32][2]; static int ns; int known = 0;
             for (int i = 0; i < ns; i++) known |= seen[i][0] == w[1] && seen[i][1] == w[2];
@@ -866,7 +940,8 @@ static void gx_done(const uint32_t *w, uint64_t t0, const int irqs[2]) {
     /* a VBlank held back while the worker lagged arrives as soon as it has caught up, not a whole tick later: above
        60 FPS a tick is under 7 ms, and the game's few commands per frame often span one */
 #ifdef __SWITCH__
-    if (frame_hold && ahead_r == ahead_w && top_pending()) { frame_take(); pthread_cond_broadcast(&gx_idle); }   /* (before the next frame's commands: frame_wait) */
+    if (frame_hold && ahead_r == ahead_w && top_pending()) { frame_take(); vblank_early = 0; pthread_cond_broadcast(&gx_idle); }   /* (before the next frame's commands: frame_wait) */
+    if (!gx_queued()) { gx_last_draws = 0; if (vblank_early) { vblank_early = 0; take_fb_info(0); take_fb_info(1); } }   /* (the picture of a frame whose VBlank came early) */
 #endif
     if (vblank_held) {
         const int lag = gx_queued();
@@ -918,6 +993,7 @@ static void *gx_worker(void *arg) {
         if (gxl_trig) { gxl_ts += gxs_t0 - gxl_trig; gxl_tsn++; gxl_trig = 0; }
         uint8_t *snap = popped_snap ? popped_snap : (w[0] & 0xff) == 0x01 ? take_snapshot(qs[0], qs[1], w[1], w[2]) : NULL;
         const int told = popped_told;
+        if (last_draws(w)) { gx_last_draws = 1; if (vblank_held) vblank_give_early(); }
         pthread_mutex_unlock(&G);
         stage_set(STAGE_GX, (w[0] & 0xff) == 0x01 ? "running a PICA command list" : "running a GX command (copy, fill, transfer)");
         int irqs[2]; gx_exec(w, snap, irqs);
@@ -1009,7 +1085,7 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
         GXT("trigger by k%d\n", k_current_index());
         { uint64_t n = gxs_now(); if (gxl_end) { gxl_et += n - gxl_end; gxl_etn++; gxl_end = 0; } if (!gx_busy) gxl_trig = n; }
 #ifdef __SWITCH__
-        frame_wait();
+        frame_wait(); frame_pace();
         if (hz_closed && !gx_busy) { hz_closed = 0; hazard_check(); }
         if (ahead_take()) { gx_pending = 1; pthread_cond_signal(&gx_wake); cmd[0] = HDR(0xC, 1, 0); cmd[1] = RES_OK; break; }
 #endif

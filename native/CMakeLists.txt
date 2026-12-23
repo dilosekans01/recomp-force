@@ -4,7 +4,7 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL2, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(rf_native C CXX)
-set(RF_NATIVE_VERSION "0.0.3c")   # the launcher shows it; the native code's module.json records it
+set(RF_NATIVE_VERSION "0.0.3d")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(RF_UPDATE_REPO "gminustwo/recomp-force" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
@@ -242,7 +242,7 @@ elseif (NINTENDO_SWITCH)
     # (--wrap=rename: over a file that is there, which the Switch's own refuses: nx.c __wrap_rename)
     target_link_options(recomp-force PRIVATE "LINKER:--wrap=pthread_create" "LINKER:--wrap=rename" "LINKER:--wrap=fchmod" "LINKER:--wrap=chmod")
     # OpenGL contexts that share their objects: devkitPro's EGL drops eglCreateContext's share_context (nx.c)
-    target_link_options(recomp-force PRIVATE "LINKER:--wrap=nwindowDequeueBuffer,--wrap=nwindowQueueBuffer,--wrap=viOpenDisplay,--wrap=st_create_context")
+    target_link_options(recomp-force PRIVATE "LINKER:--wrap=nwindowDequeueBuffer,--wrap=nwindowQueueBuffer,--wrap=viOpenDisplay,--wrap=st_create_context,--wrap=nvGpuChannelKickoff")
     # small memory blocks without the C library's lock (nx_malloc.c)
     target_link_options(recomp-force PRIVATE "LINKER:--wrap=_malloc_r,--wrap=_free_r,--wrap=_calloc_r,--wrap=_realloc_r,--wrap=_memalign_r")
     # its RomFS: the open-source 3DS system data (externals/open_source_archives), romfs:/sysdata/ (sysdata.c)

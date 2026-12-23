@@ -34,7 +34,8 @@ Options:
                    Android app, cross-compiled with the kit's Zig into <user>/rf/recomp-android/
                    (the generated code is the same; aot_runtime.h's SSE intrinsics come from
                    src/core/arm/rf_aot/a64/ there, on AArch64's FPCR). On a Mac (Apple Silicon)
-                   host is AArch64 too: librf_aot.dylib, with the same a64/ intrinsics
+                   host is AArch64 too: librf_aot.dylib, with the same a64/ intrinsics. switch-arm64: the
+                   Switch's, into <user>/rf/recomp-switch/ (flat/aot_flat.h: faster there)
 
 Output protocol for the launcher (stdout, one per line): "@step <n> <count> <text>",
 "@progress <done> <total>", "@done <json>", "@error <text>". Everything else is log.
@@ -78,6 +79,11 @@ LINUX_A64 = HOST_A64 and not WINDOWS and not MACOS
 LIBRARY = 'rf_aot.dll' if WINDOWS else 'librf_aot.dylib' if MACOS else 'librf_aot.so'
 NO_WINDOW = 0x08000000 if WINDOWS else 0  # CREATE_NO_WINDOW
 ANDROID = 'android-arm64'
+# The Nintendo Switch: the Android library's kind of file (nx.c loads it), made for its one processor and its memory
+# in one block (src/core/arm/rf_aot/flat/aot_flat.h). The Switch's program runs the Android library too, slower.
+SWITCH = 'switch-arm64'
+SHARED_A64 = (ANDROID, SWITCH)
+FLAT = RUNTIME / 'flat'
 # The C library functions the Android library may call, for the stand-in libc.so it links against
 # (Android's own libc.so provides them when the app loads it).
 ANDROID_LIBC = ['memcpy', 'memmove', 'memset', 'memcmp', 'strlen', 'strncmp', 'strcmp', 'malloc', 'calloc',
@@ -98,7 +104,7 @@ def log(text):
 
 def uses_a64(target='host'):
     """The library is AArch64 code with a64/'s intrinsics: the Android app's, or a Mac's own."""
-    return target == ANDROID or (target == 'host' and HOST_A64)
+    return target in SHARED_A64 or (target == 'host' and HOST_A64)
 
 
 def runtime_sha256(target='host'):
@@ -114,7 +120,8 @@ def recipe_sha256(target='host'):
     """Everything besides the dump that decides the library's contents."""
     digest = hashlib.sha256()
     files = sorted(HERE.glob('*.py')) + sorted(HERE.glob('*.txt')) + [HERE / 'ticks.cpp'] + \
-        sorted(RUNTIME.glob('aot_*')) + (sorted(A64.glob('*.h')) if uses_a64(target) else [])
+        sorted(RUNTIME.glob('aot_*')) + (sorted(A64.glob('*.h')) if uses_a64(target) else []) + \
+        (sorted(FLAT.glob('*.h')) if target == SWITCH else [])
     for path in files:
         digest.update(path.name.encode() + b'\0' + path.read_bytes().replace(b'\r', b''))
     return digest.hexdigest()
@@ -128,7 +135,9 @@ class Compiler:
     def __init__(self, args):
         self.zig = None
         self.cache = None
-        self.android = getattr(args, 'target', 'host') == ANDROID
+        self.android = getattr(args, 'target', 'host') in SHARED_A64
+        self.switch = getattr(args, 'target', 'host') == SWITCH
+        self.kind = getattr(args, 'target', 'host')
         self.a64 = uses_a64(getattr(args, 'target', 'host'))
         # Each parallel compile gets its own Zig cache: many at once in one cache sometimes
         # failed with exit code 5 (access denied) and no message on Windows.
@@ -171,7 +180,7 @@ class Compiler:
             # library calls only memcpy-like functions, linked against a stand-in libc.so (link).
             if not self.zig:
                 raise BuildError('The Android build needs the kit\'s Zig: download the build tools in the launcher.')
-            self.target = ['-target', 'aarch64-linux-musl', '-mcpu=generic']
+            self.target = ['-target', 'aarch64-linux-musl', '-mcpu=cortex_a57' if self.switch else '-mcpu=generic']
 
     def version(self):
         try:
@@ -183,11 +192,13 @@ class Compiler:
 
     def flags(self):
         flags = self.target + (['-I', str(A64)] if self.a64 else []) + \
-            ['-std=c++20', '-O1', '-g0', '-w', '-ffp-contract=off', '-fno-strict-aliasing',
+            ['-std=c++20', '-O2' if self.switch else '-O1', '-g0', '-w', '-ffp-contract=off', '-fno-strict-aliasing',
              '-fno-exceptions', '-fno-rtti', '-fvisibility=hidden',
              '-DRF_AOT_SHARED', '-I', str(RUNTIME)]
         if self.android:
             flags += ['-fno-threadsafe-statics', '-fno-stack-protector']   # no C++ runtime there
+        if self.switch:
+            flags += ['-fno-vectorize', '-fno-unroll-loops']   # (the game's loops are short: only more code)
         if not WINDOWS or self.android:
             flags.append('-fPIC')
         return flags
@@ -307,6 +318,7 @@ def generate_code(work, code, exheader, layout, extras, compiler):
     generate.TICKS_COMMAND = compiler.ticks_command()
     an.ticks = generate.instruction_ticks(an, work / 'ticks')
     an.patchable = generate.patchable_instructions(an)
+    generate.FLAT = generate.emit_arm.FLAT = compiler.switch
     log('Translating...')
     regions = generate.all_regions(an)
     text = code[:layout['text']['size']]
@@ -317,7 +329,7 @@ def compile_all(work, compiler, jobs):
     generated = work / 'generated'
     objects = work / 'obj'
     objects.mkdir(parents=True, exist_ok=True)
-    runtime_hash = runtime_sha256(ANDROID if compiler.android else 'host')
+    runtime_hash = runtime_sha256(compiler.kind)
     sources = sorted(generated.glob('aot_*.cpp')) + [RUNTIME / 'aot_module.cpp']
     # Objects are reused when their source and the flags are unchanged.
     stamp = json.dumps({'cmd': compiler.command, 'flags': compiler.flags(), 'runtime': runtime_hash,
@@ -377,7 +389,7 @@ def compile_all(work, compiler, jobs):
 
 
 def install(work, user, compiler, objects, stats, args, started):
-    out_dir = user / 'rf' / ('recomp-android' if compiler.android else 'recomp')
+    out_dir = user / 'rf' / ('recomp-switch' if compiler.switch else 'recomp-android' if compiler.android else 'recomp')
     library = 'librf_aot.so' if compiler.android else LIBRARY
     out_dir.mkdir(parents=True, exist_ok=True)
     temporary = work / ('new-' + library)
@@ -389,7 +401,7 @@ def install(work, user, compiler, objects, stats, args, started):
         os.replace(temporary, target)
     except PermissionError:
         raise BuildError('The game is still using the recompiled code: stop the game and build again.')
-    kind = ANDROID if compiler.android else 'host'
+    kind = compiler.kind
     info = {
         'port_version': args.port_version or '',
         'target': kind,
@@ -429,7 +441,7 @@ def build(args):
     started = time.time()
     raise_fd_limit()
     user = pathlib.Path(args.user).resolve()
-    work = user / 'rf' / ('recomp-build-android' if args.target == ANDROID else 'recomp-build')
+    work = user / 'rf' / {ANDROID: 'recomp-build-android', SWITCH: 'recomp-build-switch'}.get(args.target, 'recomp-build')
     compiler = Compiler(args)
     log('Compiler: %s' % ' '.join(compiler.command))
     extras = [pathlib.Path(p) for p in args.extra if pathlib.Path(p).is_file()]
@@ -523,7 +535,7 @@ def main():
     parser.add_argument('--extra', action='append', default=[])
     parser.add_argument('--port-version')
     parser.add_argument('--keep-work', action='store_true')
-    parser.add_argument('--target', choices=['host', ANDROID], default='host')
+    parser.add_argument('--target', choices=['host', ANDROID, SWITCH], default='host')
     parser.add_argument('--setup-kit')
     parser.add_argument('--zig-archive')
     parser.add_argument('--wheel')

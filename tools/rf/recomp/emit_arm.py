@@ -9,6 +9,9 @@ Raises Unsupported for encodings left to the interpreter.
 """
 
 
+FLAT = False  # generate.py's: runs of words by one base (flat/aot_flat.h RunR32)
+
+
 class Unsupported(Exception):
     pass
 
@@ -38,6 +41,13 @@ def hexu(v):
 def reg(n, pc, extra=8):
     """A register read; PC reads as the instruction address + 8 (+12 for register shifts)."""
     return hexu(pc + extra) if n == 15 else 'c.r[%d]' % n
+
+
+def vfp_word(load, s, k):
+    """The k-th word of a VFP transfer, to or from register s."""
+    if FLAT:
+        return 'c.s[%d] = RunR32(run, %d);' % (s, k) if load else 'RunW32(run, %d, c.s[%d]);' % (k, s)
+    return 'c.s[%d] = R32(c, a + %d);' % (s, 4 * k) if load else 'W32(c, a + %d, c.s[%d]);' % (4 * k, s)
 
 
 def wrap(cond, lines):
@@ -444,12 +454,15 @@ class Arm:
             start_expr = 'c.r[%d] - %du' % (rn, 4 * n - (0 if p else 4))
             final = 'c.r[%d] - %du' % (rn, 4 * n)
         lines = ['u32 a = %s;' % start_expr]
+        if FLAT:
+            lines = ['u8* const run = mem0 + (%s);' % start_expr]
         if w:
             lines.append('const u32 wb = %s;' % final)
         if l:
             loads = []
-            for r in regs:
-                loads.append('const u32 v%d = R32(c, a); a += 4;' % r)
+            for k, r in enumerate(regs):
+                loads.append('const u32 v%d = RunR32(run, %d);' % (r, k) if FLAT else
+                             'const u32 v%d = R32(c, a); a += 4;' % r)
             lines += loads
             if w:
                 lines.append('c.r[%d] = wb;' % rn)
@@ -460,9 +473,9 @@ class Arm:
                 lines.append('BranchX(c, v15);')
                 lines.append(self.flow.exit())
         else:
-            for r in regs:
+            for k, r in enumerate(regs):
                 value = hexu(pc + 8) if r == 15 else 'c.r[%d]' % r
-                lines.append('W32(c, a, %s); a += 4;' % value)
+                lines.append('RunW32(run, %d, %s);' % (k, value) if FLAT else 'W32(c, a, %s); a += 4;' % value)
             if w:
                 lines.append('c.r[%d] = wb;' % rn)
         return ['{'] + ['    ' + x for x in lines] + ['}']
@@ -733,12 +746,9 @@ class Arm:
         if p and not w:  # FLDS/FSTS/FLDD/FSTD
             addr = '%s %s 0x%Xu' % (base, '+' if u else '-', imm8 * 4)
             words = 2 if double else 1
-            lines = ['const u32 a = %s;' % addr]
+            lines = ['u8* const run = mem0 + static_cast<u32>(%s);' % addr if FLAT else 'const u32 a = %s;' % addr]
             for k in range(words):
-                if load:
-                    lines.append('c.s[%d] = R32(c, a + %d);' % (first + k, 4 * k))
-                else:
-                    lines.append('W32(c, a + %d, c.s[%d]);' % (4 * k, first + k))
+                lines.append(vfp_word(load, first + k, k))
             return ['{'] + ['    ' + x for x in lines] + ['}']
         # Multiple: IA (P=0, U=1) or DB with writeback (P=1, U=0, W=1).
         if p == u or rn == 15:
@@ -747,11 +757,10 @@ class Arm:
         if count == 0 or first + count > 32:
             raise Unsupported('vldm count')
         lines = ['u32 a = c.r[%d]%s;' % (rn, ' - 0x%Xu' % (imm8 * 4) if not u else '')]
+        if FLAT:
+            lines.append('u8* const run = mem0 + a;')
         for k in range(count):
-            if load:
-                lines.append('c.s[%d] = R32(c, a + %d);' % (first + k, 4 * k))
-            else:
-                lines.append('W32(c, a + %d, c.s[%d]);' % (4 * k, first + k))
+            lines.append(vfp_word(load, first + k, k))
         if w:
             lines.append('c.r[%d] %s= 0x%Xu;' % (rn, '+' if u else '-', imm8 * 4))
         return ['{'] + ['    ' + x for x in lines] + ['}']
