@@ -2662,6 +2662,23 @@ static void scans_drop(void) {
     pthread_mutex_unlock(&scan_lock);
 }
 
+#ifdef __SWITCH__
+/* A frame's top screen is done: this thread goes on once the GPU has drawn the one before it, so no more than a frame waits
+   there. Where the GPU is the slower of the two, four had piled up: each picture was finished 64 ms after it was handed to
+   the display, whose three buffers were then all taken, and of the 55 frames a second Federation Force's main menu made, 30
+   were shown (2026-12-22). PWR_GL_QUEUE_FRAMES: how many (1; 0: as many as go in) */
+static void frame_queued(void) {
+    static int most = -1; if (most < 0) { const char *e = getenv("PWR_GL_QUEUE_FRAMES"); most = e ? atoi(e) & 3 : 1; }
+    static GLsync f[4]; static unsigned n;
+    if (!most) return;
+    if (f[n & 3]) glDeleteSync(f[n & 3]);
+    f[n & 3] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0); glFlush();
+    GLsync *old = &f[(n - (unsigned)most) & 3]; n++;
+    if (!*old) return;
+    glClientWaitSync(*old, 0, 1000000000ull);
+    glDeleteSync(*old); *old = NULL;
+}
+#endif
 /* gsp.c's DisplayTransfer: what Samus Returns' features need from it, and the scan-out copy (1: the CPU's is not needed) */
 int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags) {
     rf_bottom_frame();   /* a frame was finished: the next bottom-screen draw starts one */
@@ -2745,6 +2762,9 @@ int pica_gl_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_
     if (ow == 240 && oh == 320) { bot_drawn = out; bot_shows(out, out); bot_drawn_at = res_clock(); bot_next(); }
 #endif
     pthread_mutex_unlock(&scan_lock);
+#ifdef __SWITCH__
+    if (ow == 240 && oh == 400) frame_queued();
+#endif
     return 1;   /* the presenter shows the copy: gsp.c skips the CPU's */
 }
 
