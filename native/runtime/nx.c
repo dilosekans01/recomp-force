@@ -359,29 +359,93 @@ int __syscall_thread_detach(struct __pthread_t *t) {
 }
 
 /* ---- clocks ---- */
+/* The system gives a homebrew program its lowest rates: the processor 1020 MHz, and in the hand the GPU 307 and the memory
+   1331. The game needs more:
+   - processor: 1785, the rate the system uses itself while games load;
+   - docked: the system's own GPU and memory rates (768 and 1600);
+   - in the hand on the battery: the GPU at 614 on the newer chip and 460 on the first one, the most sys-clk (the clock tool)
+     allows there "to protect the battery from excessive strain"; while charging 768, as it does. The memory at 1600.
+   Until 2026-12-22 the GPU ran at 768 on the battery too, and everything was set once: docking, undocking and waking up set
+   the system's own rates again, and the game stayed slow. A thread looks every two seconds now. A rate already higher (a
+   clock tool's) is left alone. RF_NX_CPU_MHZ, _GPU_MHZ and _MEM_MHZ (env.txt, tests) fix a rate. */
 
-static u32 g_cpu_was, g_gpu_was, g_mem_was;
-static int g_clocks_set, g_mem_set;
+typedef struct { const char *name; PcvModuleId id; PcvModule old_id; const char *env; u32 was, set; int refused; } NxClock;
+static NxClock g_clock[3] = {
+    { "processor", PcvModuleId_CpuBus, PcvModule_CpuBus, "RF_NX_CPU_MHZ", 0, 0, 0 },
+    { "GPU", PcvModuleId_GPU, PcvModule_GPU, "RF_NX_GPU_MHZ", 0, 0, 0 },
+    { "memory", PcvModuleId_EMC, PcvModule_EMC, "RF_NX_MEM_MHZ", 0, 0, 0 },
+};
+static Mutex g_clock_lock;
+static int g_clocks_set, g_new_chip, g_have_psm;
 
-static int clock_get(PcvModuleId id, PcvModule old_id, u32 *hz) {
+static int clock_get(const NxClock *c, u32 *hz) {
     if (hosversionAtLeast(8, 0, 0)) {
         ClkrstSession s;
-        if (R_FAILED(clkrstOpenSession(&s, id, 3))) return -1;
+        if (R_FAILED(clkrstOpenSession(&s, c->id, 3))) return -1;
         const Result r = clkrstGetClockRate(&s, hz);
         clkrstCloseSession(&s);
         return R_SUCCEEDED(r) ? 0 : -1;
     }
-    return R_SUCCEEDED(pcvGetClockRate(old_id, hz)) ? 0 : -1;
+    return R_SUCCEEDED(pcvGetClockRate(c->old_id, hz)) ? 0 : -1;
 }
-static int clock_set(PcvModuleId id, PcvModule old_id, u32 hz) {
+static int clock_set(const NxClock *c, u32 hz) {
     if (hosversionAtLeast(8, 0, 0)) {
         ClkrstSession s;
-        if (R_FAILED(clkrstOpenSession(&s, id, 3))) return -1;
+        if (R_FAILED(clkrstOpenSession(&s, c->id, 3))) return -1;
         const Result r = clkrstSetClockRate(&s, hz);
         clkrstCloseSession(&s);
         return R_SUCCEEDED(r) ? 0 : -1;
     }
-    return R_SUCCEEDED(pcvSetClockRate(old_id, hz)) ? 0 : -1;
+    return R_SUCCEEDED(pcvSetClockRate(c->old_id, hz)) ? 0 : -1;
+}
+/* 0: docked, 1: in the hand and charging, 2: in the hand on the battery */
+static int power_state(void) {
+    if (appletGetOperationMode() == AppletOperationMode_Console) return 0;
+    PsmChargerType charger = PsmChargerType_Unconnected;
+    return g_have_psm && R_SUCCEEDED(psmGetChargerType(&charger)) && charger != PsmChargerType_Unconnected ? 1 : 2;
+}
+static u32 clock_wanted(int i, int power) {   /* 0: the system's own */
+    const char *e = getenv(g_clock[i].env); const int mhz = e ? atoi(e) : 0;
+    if (i == 1) {
+        if (mhz > 0) return (u32)((mhz * 10 + 384) / 768) * 76800000u;   /* (the GPU's clock has steps of 76.8 MHz) */
+        return power == 0 ? 0 : power == 1 ? 768000000u : g_new_chip ? 614400000u : 460800000u;
+    }
+    if (mhz > 0) return (u32)mhz * 1000000u;
+    return i == 0 ? 1785000000u : power == 0 ? 0 : 1600000000u;
+}
+/* (with the lock) `first`: at the start, which says every rate */
+static void clocks_apply(int first) {
+    static int was_power = -1, told;
+    static const char *const where[3] = { "docked", "in the hand, charging", "in the hand, on the battery" };
+    const int power = power_state();
+    char line[256]; int n = 0, changed = 0;
+    for (int i = 0; i < 3; i++) {
+        NxClock *c = &g_clock[i]; u32 now = 0;
+        if (clock_get(c, &now)) continue;
+        const u32 want = clock_wanted(i, power), before = now;
+        if (want && now != c->set) c->was = now;          /* (the system, or a clock tool, set its own since) */
+        if (!want) { c->set = 0; c->was = 0; }
+        else if ((now < want || (now == c->set && now != want)) && !c->refused) {
+            if (clock_set(c, want)) c->refused = 1;
+            clock_get(c, &now);
+            c->set = now; changed |= now != before;
+        }
+        n += snprintf(line + n, sizeof line - (size_t)n, "%s%s %u MHz", n ? ", " : "", c->name, now / 1000000);
+        if (now != before || c->refused) n += snprintf(line + n, sizeof line - (size_t)n, " (was %u%s)", before / 1000000, c->refused ? ", not allowed" : "");
+    }
+    if (n && (first || ((changed || power != was_power) && told++ < 40))) fprintf(stderr, "native: clocks: %s; %s\n", line, where[power]);
+    was_power = power;
+}
+static void *clocks_watch(void *arg) {
+    (void)arg;
+    for (;;) {
+        svcSleepThread(2000000000LL);
+        mutexLock(&g_clock_lock);
+        const int on = g_clocks_set;
+        if (on) clocks_apply(0);
+        mutexUnlock(&g_clock_lock);
+        if (!on) return NULL;
+    }
 }
 
 void rf_nx_clocks(void) {
@@ -390,39 +454,31 @@ void rf_nx_clocks(void) {
         fprintf(stderr, "native: the clocks cannot be set here (no %s service)\n", clkrst ? "clkrst" : "pcv");
         return;
     }
-    const char *mhz = getenv("RF_NX_CPU_MHZ");
-    const u32 cpu = (mhz && atoi(mhz) > 0 ? (u32)atoi(mhz) : 1785) * 1000000u;
-    const int docked = appletGetOperationMode() == AppletOperationMode_Console;
-    /* the GPU at its docked clock in the hand too (the system's own there: 460 MHz), and the memory at its docked 1600 (1331
-       in the hand): in the 2026-12-21 run so, the surface's frames took the GPU 27-31 ms at 768 MHz, which 460 would make
-       some 45-50 ms, a frame rate of 20 at most. More power from the battery and a warmer console; RF_NX_GPU_MHZ=460 and
-       RF_NX_MEM_MHZ=1331 (env.txt) keep the system's handheld clocks. */
-    const char *gmhz = getenv("RF_NX_GPU_MHZ");
-    const u32 gpu = (gmhz && atoi(gmhz) > 0 ? (u32)atoi(gmhz) : 768) * 1000000u;
-    clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &g_cpu_was);
-    clock_get(PcvModuleId_GPU, PcvModule_GPU, &g_gpu_was);
-    clock_get(PcvModuleId_EMC, PcvModule_EMC, &g_mem_was);
-    const int a = clock_set(PcvModuleId_CpuBus, PcvModule_CpuBus, cpu), b = clock_set(PcvModuleId_GPU, PcvModule_GPU, gpu);
-    const char *mmhz = getenv("RF_NX_MEM_MHZ");
-    const u32 mem = mmhz && atoi(mmhz) > 0 ? (u32)atoi(mmhz) : 1600;
-    const int m = clock_set(PcvModuleId_EMC, PcvModule_EMC, mem * 1000000u);
-    g_mem_set = 1;
-    u32 cpu_now = 0, gpu_now = 0, mem_now = 0;
-    clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &cpu_now);
-    clock_get(PcvModuleId_GPU, PcvModule_GPU, &gpu_now);
-    clock_get(PcvModuleId_EMC, PcvModule_EMC, &mem_now);
+    u64 type = 0;
+    if (R_SUCCEEDED(splInitialize())) { if (R_FAILED(splGetConfig(SplConfigItem_HardwareType, &type))) type = 0; splExit(); }
+    g_new_chip = type >= 2;   /* (0 and 1: the first chip; the Lite, the 2019 model and the OLED one have the newer) */
+    g_have_psm = R_SUCCEEDED(psmInitialize());
+    fprintf(stderr, "native: hardware type %u: the %s chip\n", (unsigned)type, g_new_chip ? "newer" : "first");
+    mutexLock(&g_clock_lock);
     g_clocks_set = 1;
-    fprintf(stderr, "native: clocks: processor %u MHz (was %u%s), GPU %u MHz (was %u%s), memory %u MHz (was %u%s), %s\n", cpu_now / 1000000,
-            g_cpu_was / 1000000, a ? ", not allowed" : "", gpu_now / 1000000, g_gpu_was / 1000000, b ? ", not allowed" : "", mem_now / 1000000,
-            g_mem_was / 1000000, m ? ", not allowed" : "", docked ? "docked" : "handheld");
+    clocks_apply(1);
+    mutexUnlock(&g_clock_lock);
+    pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 64 << 10);
+    if (!pthread_create(&t, &at, clocks_watch, NULL)) pthread_detach(t);
+    pthread_attr_destroy(&at);
 }
 
 void rf_nx_clocks_restore(void) {
-    if (!g_clocks_set) return;
+    /* (ending or crashing: a thread stopped with the lock must not hold this up) */
+    int held = 0;
+    for (int i = 0; i < 50 && !(held = mutexTryLock(&g_clock_lock)); i++) svcSleepThread(2000000LL);
+    if (!g_clocks_set) { if (held) mutexUnlock(&g_clock_lock); return; }
     g_clocks_set = 0;
-    if (g_cpu_was) clock_set(PcvModuleId_CpuBus, PcvModule_CpuBus, g_cpu_was);
-    if (g_gpu_was) clock_set(PcvModuleId_GPU, PcvModule_GPU, g_gpu_was);
-    if (g_mem_set && g_mem_was) clock_set(PcvModuleId_EMC, PcvModule_EMC, g_mem_was);
+    for (int i = 0; i < 3; i++) {
+        NxClock *c = &g_clock[i]; u32 now = 0;
+        if (c->set && c->was && !clock_get(c, &now) && now == c->set) clock_set(c, c->was);
+    }
+    if (held) mutexUnlock(&g_clock_lock);
 }
 
 static void next_test(void);
@@ -664,7 +720,7 @@ static void cores_thread(void *arg) {
         }
         if (first) fprintf(stderr, "cores: given: mask %llx, used: mask %llx\n", (unsigned long long)g_core_granted, (unsigned long long)g_core_mask);
         else fprintf(stderr, "cores: busy in the last 10 s%s\n", line);
-        { u32 c = 0, g = 0, m = 0; clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &c); clock_get(PcvModuleId_GPU, PcvModule_GPU, &g); clock_get(PcvModuleId_EMC, PcvModule_EMC, &m);
+        { u32 c = 0, g = 0, m = 0; clock_get(&g_clock[0], &c); clock_get(&g_clock[1], &g); clock_get(&g_clock[2], &m);
           fprintf(stderr, "cores: the clocks now: processor %u, GPU %u, memory %u MHz\n", c / 1000000, g / 1000000, m / 1000000); }
         { static u64 was; const u64 now = armGetSystemTick(); { extern void gsp_ahead_line(void); gsp_ahead_line(); } threads_line(was ? (double)armTicksToNs(now - was) / 1e9 : 0); was = now; }
         svcSleepThread(10000000000ll);
