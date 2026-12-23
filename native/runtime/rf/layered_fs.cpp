@@ -24,7 +24,20 @@
 
 namespace fs = std::filesystem;
 
+#ifdef __SWITCH__
+#include "../nx.h"
+#endif
+
 namespace {
+
+// Into a place that may be the 3DS's memory (nx.c: why the Switch's system must not get it itself)
+std::size_t GuestRead(std::uint8_t* out, std::size_t n, std::FILE* f) {
+#ifdef __SWITCH__
+    return rf_nx_fread(out, n, f);
+#else
+    return std::fread(out, 1, n, f);
+#endif
+}
 
 using u8 = std::uint8_t;
 using u32 = std::uint32_t;
@@ -538,7 +551,7 @@ std::size_t LayeredFS::Read(u64 offset, std::size_t length, u8* out) {
                 open_path = file.replace_path;
             }
             if (!open_file || fseeko(open_file, static_cast<off_t>(relative), SEEK_SET) != 0 ||
-                std::fread(out + done, 1, n, open_file) != n) {
+                GuestRead(out + done, n, open_file) != n) {
                 std::fprintf(stderr, "rf: cannot read %s\n", file.replace_path.c_str());
                 std::memset(out + done, 0, n);
             }

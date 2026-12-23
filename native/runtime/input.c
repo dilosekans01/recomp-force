@@ -5,6 +5,7 @@
  *   0xA8 touch: s64 tick, s64 previous, u32 latest index, ..., 0xC0 raw {u16 x, u16 y, u32 valid},
  *               0xC8 8 entries {u16 x, u16 y, u32 valid}
  * The host updates once per VBlank and signals the PAD0 event. */
+#include <stdatomic.h>
 #include "input.h"
 #include "rf/rf.h"
 #include <SDL.h>
@@ -24,6 +25,8 @@ static KObject *shmem, *pad_event;
 static uint32_t keys, prev_buttons;          /* digital buttons from keys */
 static int stick_l, stick_r, stick_u, stick_d;   /* the circle pad from keys: bit 0 its bound keys, bit 1 the arrows */
 static int touch_down, touch_x, touch_y;
+static atomic_int touch_given;   /* the game's touch screen is touched (by a finger, a tap of ours, a menu's button) */
+int input_touch_given(void) { return atomic_load_explicit(&touch_given, memory_order_relaxed); }
 static uint32_t pad_keys;                    /* digital buttons from a gamepad: what its held buttons pressed (pad_recount) */
 static int pad_cl, pad_cr, pad_cu, pad_cd;   /* the circle pad from pad buttons bound to it */
 static unsigned char pad_held[SDL_CONTROLLER_BUTTON_MAX];   /* each held pad button's control + 1 as at its press (0: none) */
@@ -593,6 +596,7 @@ void input_update(void) {
         if (cy >= -0x28) btn &= ~B_CDOWN;
     }
     if (td) btn |= B_TOUCH;
+    atomic_store_explicit(&touch_given, td, memory_order_relaxed);
     uint64_t now = k_ticks();
     /* pad ring */
     uint32_t idx = (rd32(base + 0x10) + 1) & 7;

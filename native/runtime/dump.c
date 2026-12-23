@@ -18,6 +18,9 @@
 #include <string.h>
 #include <sys/types.h>
 #include <zstd.h>
+#ifdef __SWITCH__
+#include "nx.h"
+#endif
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -54,7 +57,11 @@ static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | 
 static uint64_t le64(const uint8_t *p) { return le32(p) | (uint64_t)le32(p + 4) << 32; }
 static int raw_read(FILE *f, uint64_t off, void *dst, size_t n) {
     if (fseeko(f, (off_t)off, SEEK_SET)) { failed("it could not go to %llu in the file: %s", (unsigned long long)off, strerror(errno)); clearerr(f); return -1; }
+#ifdef __SWITCH__
+    const size_t got = rf_nx_fread(dst, n, f);   /* (dst can be the 3DS's memory: nx.c) */
+#else
     const size_t got = fread(dst, 1, n, f);
+#endif
     if (got == n) return 0;
     if (ferror(f)) {
 #ifdef _WIN32

@@ -2,6 +2,7 @@
 #include "nx.h"
 #include "android.h"
 #include "log.h"
+#include <math.h>
 #include <switch.h>
 #include <EGL/egl.h>
 #include <SDL.h>
@@ -43,12 +44,13 @@ static void image_range(void) {
 #define NX_THREAD_PRIO 59
 #define NX_MIN_STACK (1u << 20)
 typedef struct { void *(*fn)(void *); void *arg; s32 prio; s32 core; } NxStart;
-static u64 g_core_mask;
+static u64 g_core_mask, g_core_granted;
 static unsigned g_next_core = 1;
 static void core_mask_init(void) {
     if (g_core_mask) return;
     u64 mask = 0;
     if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0))) g_core_mask = mask & 0x7;   /* (core 3: the system's) */
+    g_core_granted = mask;
     if (!g_core_mask) g_core_mask = 1;
 }
 /* ---- the start ---- */
@@ -162,6 +164,85 @@ void rf_gl_unlock(const int *held) {
     (void)held;
     if (g_lock_prof > 0 && !--g_lock_depth) lock_note(g_lock_site, armGetSystemTick() - g_lock_t0);
     rmutexUnlock(&g_gl_lock);
+}
+
+/* The wait for the display to give a picture back (in eglSwapBuffers, once the finished one is handed over) goes without
+   OpenGL's lock: held, the GX thread's draws stood still for it, 2.8 s of every 10 (2026-12-22). (--wrap) */
+/* PWR_GX_TIMELINE=1: each picture handed to the display, when the GPU finished it, the wait for a free one */
+void gsp_mark(const char *what);
+static struct { NvMultiFence f; u64 t; } g_pic[16]; static unsigned g_pic_w, g_pic_r; static int g_pic_on = -1;
+static void pic_thread(void *arg) {
+    (void)arg;
+    for (;;) {
+        while (__atomic_load_n(&g_pic_w, __ATOMIC_ACQUIRE) == g_pic_r) svcSleepThread(300000);
+        const unsigned i = g_pic_r % 16; NvMultiFence f = g_pic[i].f; const u64 t = g_pic[i].t;
+        nvMultiFenceWait(&f, 200000);
+        char s[80]; snprintf(s, sizeof s, "picture %u finished by the GPU %.1f ms after", g_pic_r, armTicksToNs(armGetSystemTick() - t) / 1e6); gsp_mark(s);
+        g_pic_r++;
+    }
+}
+Result __real_nwindowQueueBuffer(NWindow *nw, s32 slot, const NvMultiFence *fence);
+Result __wrap_nwindowQueueBuffer(NWindow *nw, s32 slot, const NvMultiFence *fence) {
+    if (g_pic_on < 0) { static Thread th; g_pic_on = getenv("PWR_GX_TIMELINE") != NULL; if (g_pic_on && R_SUCCEEDED(threadCreate(&th, pic_thread, NULL, NULL, 0x4000, 0x20, 0))) threadStart(&th); }
+    if (g_pic_on && fence) {
+        g_pic[g_pic_w % 16].f = *fence; g_pic[g_pic_w % 16].t = armGetSystemTick();
+        char s[80]; snprintf(s, sizeof s, "picture %u to the display: buffer %d, interval %u", g_pic_w, (int)slot, nw->swap_interval); gsp_mark(s);
+        __atomic_add_fetch(&g_pic_w, 1, __ATOMIC_RELEASE);
+    }
+    return __real_nwindowQueueBuffer(nw, slot, fence);
+}
+Result __real_nwindowDequeueBuffer(NWindow *nw, s32 *slot, NvMultiFence *fence);
+Result __wrap_nwindowDequeueBuffer(NWindow *nw, s32 *slot, NvMultiFence *fence) {
+    u32 held = mutexIsLockedByCurrentThread(&g_gl_lock.lock) ? g_gl_lock.counter : 0;
+    for (u32 i = 0; i < held; i++) rmutexUnlock(&g_gl_lock);
+    const u64 t0 = armGetSystemTick();
+    const Result r = __real_nwindowDequeueBuffer(nw, slot, fence);
+    if (g_pic_on > 0) { char s[80]; snprintf(s, sizeof s, "a free buffer (%d) after %.1f ms", (int)*slot, armTicksToNs(armGetSystemTick() - t0) / 1e6); gsp_mark(s); }
+    for (u32 i = 0; i < held; i++) rmutexLock(&g_gl_lock);
+    if (g_lock_prof > 0 && held) g_lock_t0 = armGetSystemTick();
+    return r;
+}
+
+/* The display's refreshes (the system's vsync event), for main.c's VBlank ticks: on this program's own 60 Hz clock the ticks
+   slid along the refreshes, and at 60 FPS the presenter soon stood waiting for a picture's turn on the screen, the game's
+   next VBlank a whole refresh late (2026-12-22). */
+static struct { double phase, period, at; } g_vsync; static Mutex g_vsync_lock;
+static ViDisplay g_vi_display; static int g_vi_open;   /* the window's display: the system opens it once for a program (--wrap) */
+Result __real_viOpenDisplay(const char *name, ViDisplay *display);
+Result __wrap_viOpenDisplay(const char *name, ViDisplay *display) {
+    const Result r = __real_viOpenDisplay(name, display);
+    if (R_SUCCEEDED(r)) { g_vi_display = *display; g_vi_open = 1; }
+    return r;
+}
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (double)t.tv_sec + t.tv_nsec * 1e-9; }
+static void vsync_thread(void *arg) {
+    (void)arg;
+    Event ev; const Result r = g_vi_open ? viGetDisplayVsyncEvent(&g_vi_display, &ev) : 1;
+    if (R_FAILED(r)) { fprintf(stderr, "video: the display's refreshes are not told (%x): the VBlank ticks on the program's clock\n", r); return; }
+    double t0 = 0, phase = 0, period = 1.0 / 60; int n = 0;
+    for (;;) {
+        if (R_FAILED(eventWait(&ev, 100000000ull))) { n = 0; continue; }
+        const double t = mono_s();
+        if (!n || fabs(t - phase - period) > period * 0.3) {   /* the first, or one missed (asleep, the TV plugged in): anew */
+            const double k = n ? floor((t - phase) / period + 0.5) : 0;
+            if (n && k >= 2 && k <= 4 && fabs(t - phase - k * period) < period * 0.2) { phase += k * period; n += (int)k; continue; }
+            n = 1; t0 = phase = t; continue;
+        }
+        phase += period + (t - phase - period) * 0.1; n++;
+        if (g_pic_on > 0) gsp_mark("refresh");
+        if (n >= 60) period = (phase - t0) / (n - 1);
+        if (n > 100000) { n = 60; t0 = phase - 59 * period; }
+        if (n >= 60) { mutexLock(&g_vsync_lock); g_vsync.phase = phase; g_vsync.period = period; g_vsync.at = t; mutexUnlock(&g_vsync_lock); }
+    }
+}
+int rf_nx_vsync(double *period, double *vblank) {
+    static Thread th; static int started;
+    if (!started) { started = 1; if (R_SUCCEEDED(threadCreate(&th, vsync_thread, NULL, NULL, 0x8000, 0x1C, 2))) threadStart(&th); }
+    mutexLock(&g_vsync_lock);
+    const int ok = g_vsync.at > 0 && mono_s() - g_vsync.at < 0.2;
+    if (ok) { *period = g_vsync.period; *vblank = g_vsync.phase; }
+    mutexUnlock(&g_vsync_lock);
+    return ok;
 }
 
 /* OpenGL contexts that share their textures, buffers, programs and fences. devkitPro's EGL for Mesa 20.1 takes
@@ -279,8 +360,8 @@ int __syscall_thread_detach(struct __pthread_t *t) {
 
 /* ---- clocks ---- */
 
-static u32 g_cpu_was, g_gpu_was;
-static int g_clocks_set;
+static u32 g_cpu_was, g_gpu_was, g_mem_was;
+static int g_clocks_set, g_mem_set;
 
 static int clock_get(PcvModuleId id, PcvModule old_id, u32 *hz) {
     if (hosversionAtLeast(8, 0, 0)) {
@@ -312,17 +393,28 @@ void rf_nx_clocks(void) {
     const char *mhz = getenv("RF_NX_CPU_MHZ");
     const u32 cpu = (mhz && atoi(mhz) > 0 ? (u32)atoi(mhz) : 1785) * 1000000u;
     const int docked = appletGetOperationMode() == AppletOperationMode_Console;
+    /* the GPU at its docked clock in the hand too (the system's own there: 460 MHz), and the memory at its docked 1600 (1331
+       in the hand): in the 2026-12-21 run so, the surface's frames took the GPU 27-31 ms at 768 MHz, which 460 would make
+       some 45-50 ms, a frame rate of 20 at most. More power from the battery and a warmer console; RF_NX_GPU_MHZ=460 and
+       RF_NX_MEM_MHZ=1331 (env.txt) keep the system's handheld clocks. */
     const char *gmhz = getenv("RF_NX_GPU_MHZ");
-    const u32 gpu = (gmhz && atoi(gmhz) > 0 ? (u32)atoi(gmhz) : docked ? 768 : 460) * 1000000u;
+    const u32 gpu = (gmhz && atoi(gmhz) > 0 ? (u32)atoi(gmhz) : 768) * 1000000u;
     clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &g_cpu_was);
     clock_get(PcvModuleId_GPU, PcvModule_GPU, &g_gpu_was);
+    clock_get(PcvModuleId_EMC, PcvModule_EMC, &g_mem_was);
     const int a = clock_set(PcvModuleId_CpuBus, PcvModule_CpuBus, cpu), b = clock_set(PcvModuleId_GPU, PcvModule_GPU, gpu);
-    u32 cpu_now = 0, gpu_now = 0;
+    const char *mmhz = getenv("RF_NX_MEM_MHZ");
+    const u32 mem = mmhz && atoi(mmhz) > 0 ? (u32)atoi(mmhz) : 1600;
+    const int m = clock_set(PcvModuleId_EMC, PcvModule_EMC, mem * 1000000u);
+    g_mem_set = 1;
+    u32 cpu_now = 0, gpu_now = 0, mem_now = 0;
     clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &cpu_now);
     clock_get(PcvModuleId_GPU, PcvModule_GPU, &gpu_now);
+    clock_get(PcvModuleId_EMC, PcvModule_EMC, &mem_now);
     g_clocks_set = 1;
-    fprintf(stderr, "native: clocks: processor %u MHz (was %u%s), GPU %u MHz (was %u%s), %s\n", cpu_now / 1000000, g_cpu_was / 1000000,
-            a ? ", not allowed" : "", gpu_now / 1000000, g_gpu_was / 1000000, b ? ", not allowed" : "", docked ? "docked" : "handheld");
+    fprintf(stderr, "native: clocks: processor %u MHz (was %u%s), GPU %u MHz (was %u%s), memory %u MHz (was %u%s), %s\n", cpu_now / 1000000,
+            g_cpu_was / 1000000, a ? ", not allowed" : "", gpu_now / 1000000, g_gpu_was / 1000000, b ? ", not allowed" : "", mem_now / 1000000,
+            g_mem_was / 1000000, m ? ", not allowed" : "", docked ? "docked" : "handheld");
 }
 
 void rf_nx_clocks_restore(void) {
@@ -330,12 +422,40 @@ void rf_nx_clocks_restore(void) {
     g_clocks_set = 0;
     if (g_cpu_was) clock_set(PcvModuleId_CpuBus, PcvModule_CpuBus, g_cpu_was);
     if (g_gpu_was) clock_set(PcvModuleId_GPU, PcvModule_GPU, g_gpu_was);
+    if (g_mem_set && g_mem_was) clock_set(PcvModuleId_EMC, PcvModule_EMC, g_mem_was);
+}
+
+static void next_test(void);
+/* PWR_EXIT_AT in a test sent by the PC: one that hangs ends too, 25 s after its time */
+static void *test_watch(void *arg) {
+    svcSleepThread((s64)((atof(arg) + 25) * 1e9));
+    fprintf(stderr, "native: PWR_EXIT_AT: still here 25 s later: a hang; ending\n");
+    log_crash_sync();
+    rf_nx_clocks_restore();
+    next_test();
+    svcExitProcess();
+    return NULL;
+}
+void rf_nx_test_watch(void) {
+    pthread_t t; char *at = getenv("PWR_EXIT_AT");
+    if (at && __nxlink_host.s_addr && !pthread_create(&t, NULL, test_watch, at)) pthread_detach(t);
 }
 
 void rf_nx_game_end(void) {
     fflush(NULL);
     rf_nx_clocks_restore();
+    next_test();
     svcExitProcess();
+}
+
+static void next_test(void) {
+    /* A test sent by the PC (nxlink): the program that took it is started again (Sphaira, from its own icon), for the next
+       one. The threads still running rule out going back to the homebrew loader. */
+    if (__nxlink_host.s_addr && appletGetAppletType() == AppletType_Application && R_SUCCEEDED(appletLockExit())) {
+        const Result rc = appletRequestLaunchApplication(0, NULL);   /* (0: this application) */
+        appletUnlockExit();
+        if (R_SUCCEEDED(rc)) svcSleepThread(5000000000ll);   /* (the system ends this program) */
+    }
 }
 
 /* ---- memory ---- */
@@ -409,6 +529,40 @@ int rf_nx_guest_commit(uint32_t addr, size_t len) {
     return r;
 }
 
+/* Files read into the 3DS's memory, and written from it. The system takes the pages of a buffer it is given away from the
+   program until the call is over (attribute IpcLocked, no permissions): another thread reading there meanwhile was a crash
+   (the cheats' search over the heap while the game loaded a package, 2026-12-22). So the system gets a buffer of ours. */
+static pthread_mutex_t g_file_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_file_buf[256 * 1024] __attribute__((aligned(0x1000)));
+static int in_guest(const void *p) { const uint8_t *b = p; return g_guest && b >= g_guest && (uint64_t)(b - g_guest) < (1ull << 32); }
+size_t rf_nx_fread(void *dst, size_t n, FILE *f) {
+    if (!in_guest(dst)) return fread(dst, 1, n, f);
+    size_t done = 0;
+    pthread_mutex_lock(&g_file_lock);
+    while (done < n) {
+        const size_t want = n - done < sizeof g_file_buf ? n - done : sizeof g_file_buf, got = fread(g_file_buf, 1, want, f);
+        memcpy((uint8_t *)dst + done, g_file_buf, got);
+        done += got;
+        if (got < want) break;
+    }
+    pthread_mutex_unlock(&g_file_lock);
+    return done;
+}
+size_t rf_nx_fwrite(const void *src, size_t n, FILE *f) {
+    if (!in_guest(src)) return fwrite(src, 1, n, f);
+    size_t done = 0;
+    pthread_mutex_lock(&g_file_lock);
+    while (done < n) {
+        const size_t want = n - done < sizeof g_file_buf ? n - done : sizeof g_file_buf;
+        memcpy(g_file_buf, (const uint8_t *)src + done, want);
+        const size_t put = fwrite(g_file_buf, 1, want, f);
+        done += put;
+        if (put < want) break;
+    }
+    pthread_mutex_unlock(&g_file_lock);
+    return done;
+}
+
 uint8_t *rf_nx_guest_memory(size_t *size) {
     *size = (size_t)1 << 32;
     virtmemLock();
@@ -456,11 +610,70 @@ void rf_nx_memory(uint64_t *total, uint64_t *used) {
     *total = t; *used = u;
 }
 
+/* a thread's processor time; on 12.0.3 the old number for it (InfoType_ThreadTickCountDeprecated) is refused */
+static Result thread_ticks(Handle h, u64 *ticks) {
+    static int which = -1;
+    if (which >= 0) return svcGetInfo(ticks, which ? InfoType_ThreadTickCount : InfoType_ThreadTickCountDeprecated, h, (u64)-1);
+    for (int w = 1; w >= 0; w--) { const Result r = svcGetInfo(ticks, w ? InfoType_ThreadTickCount : InfoType_ThreadTickCountDeprecated, h, (u64)-1); if (R_SUCCEEDED(r)) { which = w; return r; } }
+    return svcGetInfo(ticks, InfoType_ThreadTickCount, h, (u64)-1);
+}
 uint64_t rf_nx_thread_cpu_ns(void) {
     u64 ticks = 0;
-    const Result r = hosversionAtLeast(13, 0, 0) ? svcGetInfo(&ticks, InfoType_ThreadTickCount, CUR_THREAD_HANDLE, (u64)-1)
-                                                 : svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, CUR_THREAD_HANDLE, (u64)-1);
-    return R_SUCCEEDED(r) ? armTicksToNs(ticks) : 0;
+    return R_SUCCEEDED(thread_ticks(CUR_THREAD_HANDLE, &ticks)) ? armTicksToNs(ticks) : 0;
+}
+
+/* PWR_NX_CORES=1 (a test): how busy each core was, every 10 s (cores: every program's threads together), read by a thread that
+   goes to each core in turn (the system tells a core's idle time only there). PWR_NX_CORE3=1: the program's threads may run
+   on the fourth core too, when the system gives it (it runs the system's own programs, which go first at 59). */
+/* and each thread's share (of one core), by the name it was given or its function */
+static struct { Handle h; uintptr_t fn; const char *name; u64 last; } g_threads[96];
+static __thread int g_thread_slot = -1;
+static void thread_note(uintptr_t fn) {
+    for (int i = 0; i < 96; i++) { uintptr_t none = 0; if (__atomic_compare_exchange_n(&g_threads[i].fn, &none, fn, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        g_threads[i].last = 0; g_threads[i].name = NULL; __atomic_store_n(&g_threads[i].h, threadGetSelf()->handle, __ATOMIC_RELEASE); g_thread_slot = i; return; } }
+}
+static void thread_gone(void) { if (g_thread_slot >= 0) { g_threads[g_thread_slot].h = 0; __atomic_store_n(&g_threads[g_thread_slot].fn, 0, __ATOMIC_RELEASE); } }
+static void threads_line(double secs) {
+    char line[900]; size_t at = 0; double sum = 0;
+    for (int i = 0; i < 96; i++) {
+        const Handle h = __atomic_load_n(&g_threads[i].h, __ATOMIC_ACQUIRE); u64 t = 0;
+        if (!h) continue;
+        const Result rc = thread_ticks(h, &t);
+        if (R_FAILED(rc)) { static int told; if (told++ < 3) fprintf(stderr, "threads: the system does not tell a thread's time (%x, HOS %08x)\n", rc, hosversionGet()); continue; }
+        const double pct = g_threads[i].last && t >= g_threads[i].last && secs > 0 ? 100.0 * (double)armTicksToNs(t - g_threads[i].last) / 1e9 / secs : 0;
+        g_threads[i].last = t; sum += pct;
+        if (pct < 0.3 || at + 90 > sizeof line) continue;
+        char where[80] = ""; if (!g_threads[i].name) rf_nx_where(g_threads[i].fn, where, sizeof where);
+        at += (size_t)snprintf(line + at, sizeof line - at, ", %s %.1f%%", g_threads[i].name ? g_threads[i].name : where, pct);
+    }
+    if (at) fprintf(stderr, "threads: %.0f%% of a core together%s\n", sum, line);
+}
+static void cores_thread(void *arg) {
+    (void)arg;
+    u64 idle0[4] = { 0 }, t0[4] = { 0 };
+    for (;;) {
+        char line[160]; size_t at = 0; int first = 0;
+        for (s32 c = 0; c < 4; c++) {
+            u64 idle = 0;
+            if (R_FAILED(svcSetThreadCoreMask(CUR_THREAD_HANDLE, c, 1u << c)) || R_FAILED(svcGetInfo(&idle, InfoType_IdleTickCount, INVALID_HANDLE, (u64)c))) {
+                at += (size_t)snprintf(line + at, sizeof line - at, ", core %d not given", (int)c); continue; }
+            const u64 now = armGetSystemTick();
+            if (!t0[c]) first = 1;
+            else at += (size_t)snprintf(line + at, sizeof line - at, ", core %d %.0f%%", (int)c, 100.0 - 100.0 * (double)(idle - idle0[c]) / (double)(now - t0[c]));
+            idle0[c] = idle; t0[c] = now;
+        }
+        if (first) fprintf(stderr, "cores: given: mask %llx, used: mask %llx\n", (unsigned long long)g_core_granted, (unsigned long long)g_core_mask);
+        else fprintf(stderr, "cores: busy in the last 10 s%s\n", line);
+        { u32 c = 0, g = 0, m = 0; clock_get(PcvModuleId_CpuBus, PcvModule_CpuBus, &c); clock_get(PcvModuleId_GPU, PcvModule_GPU, &g); clock_get(PcvModuleId_EMC, PcvModule_EMC, &m);
+          fprintf(stderr, "cores: the clocks now: processor %u, GPU %u, memory %u MHz\n", c / 1000000, g / 1000000, m / 1000000); }
+        { static u64 was; const u64 now = armGetSystemTick(); { extern void gsp_ahead_line(void); gsp_ahead_line(); } threads_line(was ? (double)armTicksToNs(now - was) / 1e9 : 0); was = now; }
+        svcSleepThread(10000000000ll);
+    }
+}
+void rf_nx_cores_start(void) {   /* (once user/env.txt is read) */
+    static Thread th;
+    if (getenv("PWR_NX_CORE3") && (g_core_granted & 8)) { g_core_mask |= 8; svcSetThreadCoreMask(CUR_THREAD_HANDLE, 0, (u32)g_core_mask); }
+    if (getenv("PWR_NX_CORES") && R_SUCCEEDED(threadCreate(&th, cores_thread, NULL, NULL, 0x4000, 0x20, 1))) threadStart(&th);
 }
 
 static void *nx_thread_main(void *p) {
@@ -468,7 +681,10 @@ static void *nx_thread_main(void *p) {
     free(p);
     if (s.prio >= 0) svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)s.prio);
     if (g_core_mask) svcSetThreadCoreMask(CUR_THREAD_HANDLE, s.core, (u32)g_core_mask);
-    return s.fn(s.arg);
+    thread_note((uintptr_t)s.fn);
+    void *const r = s.fn(s.arg);
+    thread_gone();
+    return r;
 }
 int __real_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg);
 int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg) {
@@ -785,58 +1001,107 @@ int rf_nx_where(uintptr_t addr, char *out, size_t n) {
     return 0;
 }
 
-/* ---- where a thread's time goes (PWR_NX_SAMPLE=gx|main|game, a test) ----
-   The thread paused every millisecond by one of a higher priority, and where it was counted (8-byte pieces) with the calls
-   that led there when it waits in a system call; every 10 s the counts go to the log (sample: <count> <where> [< <caller>]...),
-   for tools that know the functions' names (aarch64-none-elf-nm). */
+/* ---- where threads' time goes (PWR_NX_SAMPLE=gx|main|game, or several: gx,game,main; a test) ----
+   Every millisecond one of the threads asked for is paused by one of a higher priority (in turn, when there are several),
+   and where it was is counted (8-byte pieces) with the calls that led there when it waits in a system call (every sample
+   with PWR_NX_SAMPLE_CALLS=1); every 10 s each thread's counts go to the log (sample: <count> <where> [< <caller>]...),
+   for tools that know the functions' names (aarch64-none-elf-nm; nx-work/sampfn.py). */
 #define SAMPLE_SLOTS 16384
 #define SAMPLE_CALLS 5
-static struct { uintptr_t at[1 + SAMPLE_CALLS]; uint32_t n; } g_samples[SAMPLE_SLOTS];
-static Thread *g_sampled; static char g_sample_name[16];
+#define SAMPLE_THREADS 3
+typedef struct { uintptr_t at[1 + SAMPLE_CALLS]; uint32_t n; } SampleSlot;
+static SampleSlot g_samples[SAMPLE_THREADS][SAMPLE_SLOTS];
+static uint64_t g_sample_total[SAMPLE_THREADS];
+static Thread *g_sampled[SAMPLE_THREADS]; static char g_sample_name[SAMPLE_THREADS][16]; static int g_nsampled;
+static void sample_one(int which) {
+    Thread *t = __atomic_load_n(&g_sampled[which], __ATOMIC_ACQUIRE);
+    if (!t) return;
+    ThreadContext c; memset(&c, 0, sizeof c);
+    if (R_FAILED(threadPause(t))) return;
+    uintptr_t at[1 + SAMPLE_CALLS] = { 0 };
+    const Result r = threadDumpContext(&c, t);
+    if (R_SUCCEEDED(r)) {
+        at[0] = (uintptr_t)c.pc.x & ~(uintptr_t)7;
+        static int all_calls = -1; if (all_calls < 0) all_calls = getenv("PWR_NX_SAMPLE_CALLS") != NULL;   /* (the calls for every sample) */
+        if (all_calls || (at[0] >= (uintptr_t)&svcSetHeapSize && at[0] < (uintptr_t)&svcCallSecureMonitor + 64)) {   /* (libnx's system calls lie together) */
+            at[1] = (uintptr_t)c.lr;
+            uintptr_t fp = (uintptr_t)c.fp; const uintptr_t lo = (uintptr_t)t->stack_mirror, hi = lo + t->stack_sz;
+            for (int i = 2; i <= SAMPLE_CALLS && fp >= lo && fp + 16 <= hi && !(fp & 7); i++) { at[i] = ((const uintptr_t *)fp)[1]; const uintptr_t next = ((const uintptr_t *)fp)[0]; if (next <= fp) break; fp = next; }
+        }
+    }
+    threadResume(t);
+    if (R_FAILED(r)) return;
+    SampleSlot *tab = g_samples[which];
+    uint64_t k = 0; for (int i = 0; i <= SAMPLE_CALLS; i++) k = (k ^ at[i]) * 0x9E3779B97F4A7C15ull, k ^= k >> 29;
+    uint32_t h = (uint32_t)(k % SAMPLE_SLOTS);
+    for (int i = 0; i < 64; i++, h = (h + 1) % SAMPLE_SLOTS) if (!tab[h].n || !memcmp(tab[h].at, at, sizeof at)) { memcpy(tab[h].at, at, sizeof at); tab[h].n++; break; }
+    g_sample_total[which]++;
+}
 static void sampler(void *arg) {
     (void)arg;
-    uint64_t total = 0, told = armGetSystemTick();
+    uint64_t told = armGetSystemTick(); int turn = 0;
     for (;;) {
         svcSleepThread(1000000LL);
-        Thread *t = __atomic_load_n(&g_sampled, __ATOMIC_ACQUIRE);
-        if (!t) continue;
-        ThreadContext c; memset(&c, 0, sizeof c);
-        if (R_FAILED(threadPause(t))) continue;
-        uintptr_t at[1 + SAMPLE_CALLS] = { 0 };
-        const Result r = threadDumpContext(&c, t);
-        if (R_SUCCEEDED(r)) {
-            at[0] = (uintptr_t)c.pc.x & ~(uintptr_t)7;
-            static int all_calls = -1; if (all_calls < 0) all_calls = getenv("PWR_NX_SAMPLE_CALLS") != NULL;   /* (the calls for every sample) */
-            if (all_calls || (at[0] >= (uintptr_t)&svcSetHeapSize && at[0] < (uintptr_t)&svcCallSecureMonitor + 64)) {   /* (libnx's system calls lie together) */
-                at[1] = (uintptr_t)c.lr;
-                uintptr_t fp = (uintptr_t)c.fp; const uintptr_t lo = (uintptr_t)t->stack_mirror, hi = lo + t->stack_sz;
-                for (int i = 2; i <= SAMPLE_CALLS && fp >= lo && fp + 16 <= hi && !(fp & 7); i++) { at[i] = ((const uintptr_t *)fp)[1]; const uintptr_t next = ((const uintptr_t *)fp)[0]; if (next <= fp) break; fp = next; }
-            }
-        }
-        threadResume(t);
-        if (R_FAILED(r)) continue;
-        uint64_t k = 0; for (int i = 0; i <= SAMPLE_CALLS; i++) k = (k ^ at[i]) * 0x9E3779B97F4A7C15ull, k ^= k >> 29;
-        uint32_t h = (uint32_t)(k % SAMPLE_SLOTS);
-        for (int i = 0; i < 64; i++, h = (h + 1) % SAMPLE_SLOTS) if (!g_samples[h].n || !memcmp(g_samples[h].at, at, sizeof at)) { memcpy(g_samples[h].at, at, sizeof at); g_samples[h].n++; break; }
-        total++;
+        const int n = __atomic_load_n(&g_nsampled, __ATOMIC_ACQUIRE);
+        if (n <= 0) continue;
+        sample_one(turn++ % n);
         if (armTicksToNs(armGetSystemTick() - told) < 10000000000ull) continue;
         told = armGetSystemTick();
-        fprintf(stderr, "sample: ---- %s thread, %llu samples\n", g_sample_name, (unsigned long long)total);
-        for (int i = 0; i < SAMPLE_SLOTS; i++) if (g_samples[i].n * 4000ull >= total) {
-            char line[600]; size_t w = 0;
-            for (int q = 0; q <= SAMPLE_CALLS && g_samples[i].at[q]; q++) { char a[96]; rf_nx_where(g_samples[i].at[q], a, sizeof a); w += (size_t)snprintf(line + w, sizeof line - w, "%s%s", q ? " < " : "", a); }
-            fprintf(stderr, "sample: %u %s\n", g_samples[i].n, line);
+        for (int w = 0; w < n; w++) {
+            const uint64_t total = g_sample_total[w];
+            fprintf(stderr, "sample: ---- %s thread, %llu samples\n", g_sample_name[w], (unsigned long long)total);
+            for (int i = 0; i < SAMPLE_SLOTS; i++) if (g_samples[w][i].n && g_samples[w][i].n * 4000ull >= total) {
+                char line[600]; size_t at = 0;
+                for (int q = 0; q <= SAMPLE_CALLS && g_samples[w][i].at[q]; q++) { char a[96]; rf_nx_where(g_samples[w][i].at[q], a, sizeof a); at += (size_t)snprintf(line + at, sizeof line - at, "%s%s", q ? " < " : "", a); }
+                fprintf(stderr, "sample: %u %s\n", g_samples[w][i].n, line);
+            }
+            memset(g_samples[w], 0, sizeof g_samples[w]); g_sample_total[w] = 0;
         }
-        memset(g_samples, 0, sizeof g_samples); total = 0;
     }
 }
-void rf_nx_sample_me(const char *name) {   /* the calling thread, when it is the one asked for */
-    static const char *want; static int looked; static Thread th;
+/* which cores a thread may use, the one it starts on and its priority, by name: PWR_NX_PLACE=<name>:<core mask, hex>:<priority>,...
+   (59, every thread's: Horizon shares a core out in turns among those; a lower number goes first and is not shared) */
+static const char *const g_place_default = "";
+static void place_me(const char *name) {
+    const char *p = getenv("PWR_NX_PLACE"); if (!p) p = g_place_default;
+    const size_t len = strlen(name);
+    while (p && *p) {
+        if (!strncmp(p, name, len) && p[len] == ':') {
+            char *e; const u32 mask = (u32)strtoul(p + len + 1, &e, 16) & (u32)g_core_mask; const long prio = *e == ':' ? strtol(e + 1, NULL, 10) : 0;
+            Result a = 0, b = 0;
+            if (mask) a = svcSetThreadCoreMask(CUR_THREAD_HANDLE, __builtin_ctz(mask), mask);
+            if (prio) b = svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)prio);
+            fprintf(stderr, "threads: %s on cores %x, priority %ld (%x %x)\n", name, mask, prio, a, b);
+            return;
+        }
+        p = strchr(p, ','); if (p) p++;
+    }
+}
+void rf_nx_sample_me(const char *name) {   /* the calling thread, when it is one asked for */
+    if (g_thread_slot < 0) thread_note((uintptr_t)&rf_nx_sample_me);
+    if (g_thread_slot >= 0) g_threads[g_thread_slot].name = name;
+    place_me(name);
+    static const char *want; static int looked, started; static Thread th;
     if (!looked) { looked = 1; want = getenv("PWR_NX_SAMPLE"); }
-    if (!want || strcmp(want, name) || g_sampled) return;
-    snprintf(g_sample_name, sizeof g_sample_name, "%s", name);
-    __atomic_store_n(&g_sampled, threadGetSelf(), __ATOMIC_RELEASE);
-    if (R_SUCCEEDED(threadCreate(&th, sampler, NULL, NULL, 0x8000, 0x1C, 2))) threadStart(&th);
+    if (!want) return;
+    const size_t len = strlen(name); int asked = 0;
+    for (const char *p = want; *p; ) {   /* (a comma list) */
+        const char *e = strchr(p, ','); const size_t l = e ? (size_t)(e - p) : strlen(p);
+        if (l == len && !strncmp(p, name, len)) asked = 1;
+        if (!e) break;
+        p = e + 1;
+    }
+    if (!asked) return;
+    static Mutex lock; mutexLock(&lock);   /* (the threads start at their own times) */
+    const int slot = g_nsampled; int known = 0;
+    for (int i = 0; i < slot; i++) if (!strcmp(g_sample_name[i], name)) known = 1;
+    if (!known && slot < SAMPLE_THREADS) {
+        snprintf(g_sample_name[slot], sizeof g_sample_name[slot], "%s", name);
+        __atomic_store_n(&g_sampled[slot], threadGetSelf(), __ATOMIC_RELEASE);
+        __atomic_store_n(&g_nsampled, slot + 1, __ATOMIC_RELEASE);
+        if (!started) { started = 1; if (R_SUCCEEDED(threadCreate(&th, sampler, NULL, NULL, 0x8000, 0x1C, 2))) threadStart(&th); }
+    }
+    mutexUnlock(&lock);
 }
 
 alignas(16) u8 __nx_exception_stack[0x8000];
@@ -864,6 +1129,18 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
     rf_nx_where((uintptr_t)ctx->lr.x, lr, sizeof lr);
     fprintf(stderr, "native: CRASH: %s (0x%x, ESR 0x%x) at %s, address 0x%llx; lr %s, sp 0x%llx\n", what, ctx->error_desc, ctx->esr,
             pc, (unsigned long long)ctx->far.x, lr, (unsigned long long)ctx->sp.x);
+    /* what the system says is there, and the 3DS memory's pieces when the address is in it */
+    { MemoryInfo mi; u32 pi; const u64 far = ctx->far.x, g = (u64)(uintptr_t)g_guest;
+      if (R_SUCCEEDED(svcQueryMemory(&mi, &pi, far)))
+          fprintf(stderr, "native:   at that address: %llx + %llx, type %u, attributes %x, permissions %x, ipc %u, device %u\n",
+                  (unsigned long long)mi.addr, (unsigned long long)mi.size, mi.type, mi.attr, mi.perm, mi.ipc_refcount, mi.device_refcount);
+      if (g && far >= g && far - g < (1ull << 32)) {
+          fprintf(stderr, "native:   the 3DS's address %08x (%s)\n", (unsigned)(far - g), rf_nx_guest_present((uint32_t)(far - g)) ? "given" : "never given");
+          int told = 0;
+          for (u64 at = g; at < g + 0x20000000u && told < 40 && R_SUCCEEDED(svcQueryMemory(&mi, &pi, at)) && mi.size; at = mi.addr + mi.size, told++)
+              fprintf(stderr, "native:     %08llx + %llx: type %u, attributes %x, permissions %x, ipc %u, device %u\n", (unsigned long long)(at - g),
+                      (unsigned long long)mi.size, mi.type, mi.attr, mi.perm, mi.ipc_refcount, mi.device_refcount);
+      } }
     fprintf(stderr, "native:   called from (frame pointers):\n");
     uintptr_t fp = (uintptr_t)ctx->fp.x;
     for (int i = 0; i < 32 && fp && !(fp & 7); i++) {
@@ -878,6 +1155,7 @@ void __libnx_exception_handler(ThreadExceptionDump *ctx) {
     fflush(stderr);
     log_crash_sync();
     rf_nx_clocks_restore();
+    next_test();
 }
 
 /* ---- the system ---- */

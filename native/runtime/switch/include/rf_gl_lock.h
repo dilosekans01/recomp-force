@@ -2,7 +2,9 @@
  * command buffer and its list of fences for all of a program's contexts, with no lock of its own: the presenter, the GX
  * worker and the compile thread, each with a context, broke them now and then (a jump into freed memory in
  * nouveau_fence_trigger_work, shaders read as zeros; 2026-12-19). So each call takes the lock; glCompileShader does not
- * (Mesa's own compiler, which no driver's state is part of), and glClientWaitSync lets go of it between its looks. */
+ * (Mesa's own compiler, which no driver's state is part of), nor does the compile thread's glLinkProgram (pica_gl.c:
+ * Mesa's linker and nouveau's code generator; PWR_GL_LINK_LOCKED=1 holds it there too), and glClientWaitSync lets go of
+ * it between its looks. */
 #ifndef RF_GL_LOCK_H
 #define RF_GL_LOCK_H
 #ifdef __cplusplus

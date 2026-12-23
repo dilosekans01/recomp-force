@@ -6,6 +6,7 @@
 typedef struct { float x, y, z, w; } V4;
 /* clip-space vertex after the vertex shader's output map; the Vulkan vertex layout uses these offsets */
 typedef struct { V4 pos; V4 col; float uv[3][2]; float tw; V4 quat; float view[3]; } Vtx;
+extern int pica_slots_dense;   /* the draw's cache slots are its vertices' places in the list (vlist_slot[i] == i): pica_sw.c, the Switch */
 
 extern uint32_t pica_regs[0x300];
 /* the fragment shader's SC_TEXEN (pica_vk.c, pica_gl.c): 0x080's texture units and unit 2's coordinates, and for each
@@ -92,5 +93,5 @@ void pica_vk_flush(void);
 int  pica_vk_map_keep(uint32_t addr, uint32_t w, uint32_t h);   /* 1: the target's picture copied */
 int  pica_vk_map_valid(void);
 int  pica_vk_map_box(float uv[4]);   /* the kept picture's visible part (texture coordinates): 1, 2 none, 0 not known */
-void pica_vk_filled(uint32_t start, uint32_t end);   /* gsp: a MemoryFill wrote [start, end) */               /* end of a command list: finish GPU work, write render targets back */
+void pica_vk_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width);   /* gsp: a MemoryFill wrote [start, end) */               /* end of a command list: finish GPU work, write render targets back */
 #endif

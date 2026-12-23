@@ -314,6 +314,7 @@ void vgl_swap_interval(int interval) {
     if (ctx && SDL_GL_SetSwapInterval(interval) && interval) fprintf(stderr, "video: OpenGL swap interval %d: %s\n", interval, SDL_GetError());
 }
 
+void pica_gl_gpu_mark(const char *what);   /* pica_gl.c: PWR_GL_GPU_MAP */
 void vgl_frame(const VglFrame *f) {
     const float W = (float)f->w, H = (float)f->h;
     if (f->w < 1 || f->h < 1) return;
@@ -323,13 +324,17 @@ void vgl_frame(const VglFrame *f) {
     glActiveTexture(GL_TEXTURE0);
     glDisable(GL_DEPTH_TEST); glDisable(GL_STENCIL_TEST); glDisable(GL_CULL_FACE); glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-    tex_upload(&tex_top, f->top); tex_upload(&tex_bot, f->bottom);
     if (f->toast) { tex_size(&tex_toast, f->toast_w, f->toast_h); tex_upload(&tex_toast, f->toast); }
     const Tex *st = &tex_top, *sb = &tex_bot;
     glDisable(GL_BLEND);
+    pica_gl_gpu_mark("presenter: screens turned");
     {   /* the screens at the internal resolution where the renderer made them; its next copies wait for this frame's use */
         pica_gl_scan_lock(1);
         const Tex *ht = hi_screen(0, f->scan_top, TOP_W), *hb = hi_screen(1, f->scan_bottom, BOT_W);
+        /* the decoded screens only where there is no such copy: uploading both for every picture held OpenGL's lock 4% of the
+           time on a Switch, the GX thread waiting for it (2026-12-22) */
+        if (!ht) { if (f->decode_top) f->decode_top(); tex_upload(&tex_top, f->top); }
+        if (!hb) tex_upload(&tex_bot, f->bottom);
         if (ht || hb) { pica_gl_scan_shown(glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)); glFlush(); }
         pica_gl_scan_lock(0);
         if (ht) st = ht;
@@ -344,6 +349,7 @@ void vgl_frame(const VglFrame *f) {
     glDisable(GL_BLEND);
     const int fsr = f->filter == 3 && prog_easu && prog_rcas;
     if (fsr) { fsr_upscale(0, st, &rt); fsr_upscale(1, sb, &rb); }
+    pica_gl_gpu_mark("presenter: picture");
     tex_size(&target, f->w, f->h);
     draw_into(&target);
     glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
@@ -361,6 +367,7 @@ void vgl_frame(const VglFrame *f) {
         quad_rot(prog_present, sb, rb, W, H, sb == &tex_bot && fx ? 4 : m, 0, g, 0, grade && sb == &tex_bot);
     }
     if (f->mf && f->mf->count) {
+        pica_gl_gpu_mark("presenter: HUD");
         glUseProgram(prog_rf);
         for (int i = 0; i < f->mf->count; i++) {
             const int source = f->mf->quads[i].source;
@@ -372,6 +379,7 @@ void vgl_frame(const VglFrame *f) {
     }
     if (f->toast_show && tex_toast.id)   /* the layout label, top center (pixel for pixel) */
         quad(prog_present, &tex_toast, (VidRect){ floorf((W - (float)tex_toast.w) / 2), 12, (float)tex_toast.w, (float)tex_toast.h, 1 }, W, H, 0, 1, NULL);
+    pica_gl_gpu_mark("presenter: into the window");
     /* into the window, turned over; then the settings, the FPS counter and the hints, on the window */
     glDisable(GL_BLEND);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, fbo_draw);
@@ -379,7 +387,9 @@ void vgl_frame(const VglFrame *f) {
     glBlitFramebuffer(0, 0, f->w, f->h, 0, f->h, f->w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, f->w, f->h);
+    pica_gl_gpu_mark("presenter: overlay");
     rf_overlay_gl_draw((uint32_t)f->w, (uint32_t)f->h);
+    pica_gl_gpu_mark("-");
     {   /* PWR_GL_SHOT=<s>,<s>,...: the window's picture at those seconds from the first frame, as user/gl-shot-<s>.ppm (tests) */
         static const char *at; static int state = -1; static Uint64 t0;
         if (state < 0) { at = getenv("PWR_GL_SHOT"); state = at && *at; t0 = SDL_GetPerformanceCounter(); }

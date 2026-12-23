@@ -282,6 +282,9 @@ static int display_timing(double *period, double *vblank) {
     *vblank = now - (double)(c.QuadPart - (LONGLONG)ti.qpcVBlank) / (double)f.QuadPart;
     return *period > 1.0 / 400 && *period < 1.0 / 20;
 }
+#elif defined(__SWITCH__)
+int rf_nx_vsync(double *period, double *vblank);   /* nx.c */
+static int display_timing(double *period, double *vblank) { return rf_nx_vsync(period, vblank); }
 #else
 static int display_timing(double *period, double *vblank) { (void)period; (void)vblank; return 0; }
 #endif
@@ -304,7 +307,14 @@ static double next_tick(double next, int fps) {
     const double n = ok ? floor(step / period + 0.5) : 0;   /* vblanks a frame */
     if (off || !ok || n < 1 || fabs(n * period - step) > step * 0.015) return next + step;
     if (!logged) { logged = 1; fprintf(stderr, "native: VBlank follows the display (%.3f Hz%s)\n", 1.0 / period, n > 1 ? ", every other vblank or more" : ""); }
-    const double lead = 0.002, want = next + step + lead;   /* the display vblank nearest to one frame on, less the lead */
+#ifdef __SWITCH__
+    /* The Switch: right after each refresh, not before it. A picture is then shown at the next one even when its frame ended
+       up to ~14 ms late, and the frames after it catch up: the game's drawing takes 15, 15 and 18 ms in turn. */
+    static double lead = 1; if (lead == 1) { const char *e = getenv("PWR_TICK_LEAD_MS"); lead = e ? atof(e) / 1e3 : -0.0005; }
+#else
+    const double lead = 0.002;
+#endif
+    const double want = next + step + lead;   /* the display vblank nearest to one frame on, less the lead */
     double k = floor((want - vblank) / period + 0.5);
     double tick = vblank + k * period - lead;
     if (tick < next + step * 0.5) tick += period;   /* never two ticks within half a frame */
@@ -823,16 +833,22 @@ static void load_line(double seconds, unsigned game_frames, double frame_max_ms,
 #if defined(__ANDROID__) || defined(__SWITCH__)
 /* user/env.txt: test switches (PWR_..., one NAME=value a line, # comments), as a PC's environment would give them; a
    phone or a Switch has no other way to set them */
-static void user_env_file(void) {
-    FILE *ef = fopen("user/env.txt", "r"); char line[512];
+static void user_env_lines(const char *path) {
+    FILE *ef = fopen(path, "r"); char line[512];
     while (ef && fgets(line, sizeof line, ef)) {
         char *e = line + strcspn(line, "\r\n"); *e = 0;
         char *eq = strchr(line, '=');
         if (line[0] == '#' || !eq || eq == line) continue;
         *eq = 0; setenv(line, eq + 1, 1);
-        fprintf(stderr, "native: user/env.txt: %s=%s\n", line, eq + 1);
+        fprintf(stderr, "native: %s: %s=%s\n", path, line, eq + 1);
     }
     if (ef) fclose(ef);
+}
+/* user/env.txt at every start; user/env-once.txt at the next start only (then it is gone): an A/B of two starts */
+static void user_env_file(void) {
+    user_env_lines("user/env.txt");
+    FILE *once = fopen("user/env-once.txt", "r");
+    if (once) { fclose(once); user_env_lines("user/env-once.txt"); remove("user/env-once.txt"); }
 }
 #endif
 
@@ -882,6 +898,10 @@ int main(int argc, char **argv) {
     log_start("user/logs");   /* this session's log (log.c), the launcher's lines in it too */
     video_keep_crashed_log(log_path());   /* (a start that ended while opening the graphics: video.c) */
     user_env_file();
+#ifdef __SWITCH__
+    rf_nx_test_watch();
+    rf_nx_cores_start();
+#endif
     rf_nx_clocks();
     const int launcher = argc <= 1 || !strcmp(argv[1], "--launcher") || !strcmp(argv[1], "--direct");
     int r = rf_main(argc, argv);
@@ -968,7 +988,7 @@ int main(int argc, char **argv) {
         snprintf(save_path, sizeof save_path, "PWR_SAVE_DIR=%s", "user/native-save");
         putenv(save_path);
     }
-    if (!settings) settings = exists("user/rf/settings.ini") ? "user/rf/settings.ini" : "../rf/settings.ini";
+    if (!settings) settings = exists("../rf/settings.ini") && !exists("user/rf/settings.ini") ? "../rf/settings.ini" : "user/rf/settings.ini";   /* (none yet: they and the save states go to user/, not beside the program's folder) */
     rf_settings_load(settings);
     { extern void pica_vk_preload_wait(int on); extern int rf_settings_precompile_shaders(void); pica_vk_preload_wait(rf_settings_precompile_shaders()); }   /* (Precompile shaders) */
     { extern void rf_cpu_speed_init(int on); extern int rf_settings_full_cpu_speed(void); rf_cpu_speed_init(rf_settings_full_cpu_speed()); }   /* SteamOS (cpu_speed.c) */
@@ -1045,6 +1065,9 @@ int main(int argc, char **argv) {
         input_update(); pt1 = now_s();
         { extern void ir_tick(double now); ir_tick(pt1); }   /* the Circle Pad Pro's reports (ir.c) */
         stage_set(STAGE_MAIN, "giving the game its VBlank");
+#ifdef __SWITCH__
+        { extern void gsp_mark(const char *); gsp_mark("main at the tick"); }
+#endif
         {   /* 30 FPS: the game's VBlank on every other tick (30 Hz) while it keeps up. Its frame limit (33 ms) runs a little
                short of two 60 Hz VBlanks, so with each tick's VBlank it ran at 30.3 FPS and caught up with a 50 ms frame
                every 50 frames (1.65 s), a stutter; at 30 Hz each frame is two ticks, 30.0 FPS. A computer that cannot keep
@@ -1068,6 +1091,17 @@ int main(int argc, char **argv) {
                 }
                 deliver = !keeping_up || (tick++ & 1) == 0;
             } else { window = 0; swaps = g_gsp_top_swaps; keeping_up = 1; }
+#ifdef __SWITCH__
+            if (deliver) {
+                /* (msr2ds, 2026-12-22) a frame a little over a tick waited for the whole next one, 30 FPS for 17 ms of work: its
+                   tick now comes when the frame is done, up to a tick late, and the ones after it stay on the display's grid.
+                   PWR_LATE_TICK=0: as before. */
+                const double step = (fps > 60 ? 1.0 / fps : 1.0 / 60.0) * (fps <= 30 && !off && keeping_up ? 2 : 1);
+                static int hold = -1; if (hold < 0) { const char *e = getenv("PWR_LATE_TICK"); hold = !e || atoi(e); }
+                extern int gsp_frame_open(void);
+                if (hold && fps >= 60) while (now_s() < next + step - 0.0005 && gsp_frame_open()) k_sleep_ns(150000);
+            }
+#endif
             if (deliver) gsp_vblank();
         }
         pt2 = now_s();
@@ -1077,7 +1111,13 @@ int main(int argc, char **argv) {
         { extern void ff_patches_tick(void); ff_patches_tick(); }   /* Federation Force's sound loop guard (rf/ff_patches.cpp) */
         pt3 = now_s();
         stage_set(STAGE_MAIN, "presenting (video_frame)");
+#ifdef __SWITCH__
+        { extern void gsp_mark(const char *); gsp_mark("main presents"); }
+#endif
         if (!video_frame()) break;
+#ifdef __SWITCH__
+        { extern void gsp_mark(const char *); gsp_mark("main presented"); }
+#endif
         stage_set(STAGE_MAIN, NULL);   /* (the wait for the next tick and the 2 s stats) */
         pt4 = now_s();
         { double d[4] = { pt1 - pt0, pt2 - pt1, pt3 - pt2, pt4 - pt3 }; for (int i = 0; i < 4; i++) if (d[i] * 1e3 > g_main_part_max[i]) g_main_part_max[i] = d[i] * 1e3; }
@@ -1195,7 +1235,8 @@ int main(int argc, char **argv) {
                     reported = 1; fprintf(stderr, "hang: report at %.0f s (PWR_HANG_AT)\n", t - t0); k_hang_report(); gsp_hang_report();
                 }
                 static int quick_loaded;   /* PWR_QUICK_LOAD_AT=<s>: the quick state loaded at that run time (F8 without a keyboard: tests) */
-                if (getenv("PWR_QUICK_LOAD_AT") && !quick_loaded && t - t0 >= atof(getenv("PWR_QUICK_LOAD_AT"))) {
+                extern int pica_vk_preload_progress(int *done, int *all); int pd, pa;
+                if (getenv("PWR_QUICK_LOAD_AT") && !quick_loaded && t - t0 >= atof(getenv("PWR_QUICK_LOAD_AT")) && !pica_vk_preload_progress(&pd, &pa)) {
                     extern void rf_state_quick_load(void); quick_loaded = 1; rf_state_quick_load();
                 }
                 /* PWR_QUICK_SAVE_AT=<s>: a quick save at that run time (tests: a state at a spot reached); <s>,<s>,...: one at
