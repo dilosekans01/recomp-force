@@ -158,15 +158,14 @@ A / Cross accepts and B / Circle goes back; the **Nintendo menu layout** option 
 
 ### On Switch (homebrew)
 
-**Experimental:** on a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, missions ran at
-43 to 54 FPS (34 in the heaviest spots), the main menu at 42, Blast Ball and the loadout screen at 30, and the
-debriefing at 21. It needs a Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu
-from.
+**Experimental:** on a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, the main menu, the
+loadout screen and the two missions measured ran at 60 FPS, Blast Ball at 55 to 58 and the debriefing at 55. It needs a
+Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu from.
 
 1. Unzip `recomp-force-<version>-switch.zip` to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
-2. On a PC, with your game file chosen: Game tab, **Build for Android** (a few minutes). The Switch runs the same code.
-3. Copy your game file to `switch/recomp-force/user` on the SD card, and the PC's `user/rf/recomp-android` folder to
-   `switch/recomp-force/user/rf`.
+2. On a PC, with your game file chosen: Game tab, **Build for Switch** (a few minutes).
+3. Copy your game file to `switch/recomp-force/user` on the SD card, and the PC's `user/rf/recomp-switch` folder to
+   `switch/recomp-force/user/rf`. (A `recomp-android` folder from an earlier version still works, but slower.)
 4. Hold **R** while starting any game, until the homebrew menu opens, and choose Recomp Force there. Started from the
    album, the homebrew menu has too little memory for it.
 

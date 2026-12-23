@@ -977,7 +977,12 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
         snprintf(module_path, sizeof module_path, "user/rf/recomp/rf_aot.dll");
 #elif defined(__ANDROID__) || defined(__SWITCH__)
-        snprintf(module_path, sizeof module_path, "user/rf/recomp-android/librf_aot.so");   /* built on a PC (the Switch runs Android's) */
+        /* built on a PC: the Switch's own (build_module.py --target switch-arm64), or Android's, which it runs too, slower */
+        snprintf(module_path, sizeof module_path, "user/rf/recomp-android/librf_aot.so");
+#ifdef __SWITCH__
+        extern int rf_switch_code_fits(void);   /* rf/launcher.cpp */
+        if (rf_switch_code_fits()) snprintf(module_path, sizeof module_path, "user/rf/recomp-switch/librf_aot.so");
+#endif
 #elif defined(__APPLE__)
         snprintf(module_path, sizeof module_path, "user/rf/recomp/librf_aot.dylib");
 #else

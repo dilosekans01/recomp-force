@@ -20,3 +20,4 @@ src/core/arm/rf_aot/aot_runtime.h
 src/core/arm/rf_aot/a64/emmintrin.h
 src/core/arm/rf_aot/a64/rf_sse_a64.h
 src/core/arm/rf_aot/a64/xmmintrin.h
+src/core/arm/rf_aot/flat/aot_flat.h

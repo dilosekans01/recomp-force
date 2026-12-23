@@ -467,6 +467,11 @@ public:
     }
     void Enter(uint32_t fpscr) {
         _mm_setcsr(RfAot::MxcsrFor(fpscr, host));
+#ifdef __SWITCH__
+        // The processor's own default-NaN mode with the guest's: the Switch's code relies on it (flat/aot_flat.h); the
+        // Android library's looks at each result itself, which then changes nothing. (_mm_setcsr clears it.)
+        if (fpscr & RfAot::FpscrDn) rf_a64_set_fpcr(rf_a64_fpcr() | 1ull << 25);
+#endif
     }
     void Leave() {
         _mm_setcsr(host);
