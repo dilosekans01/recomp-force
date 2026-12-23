@@ -707,6 +707,21 @@ static uint32_t copy_pair(const uint32_t *w, uint32_t ow, uint32_t og) {
     const uint32_t iw = (n[4] & 0xffff) * 16, ig = (n[4] >> 16) * 16, span = iw ? n[3] + n[3] / iw * ig : n[3];
     return n[1] < w[2] + all && w[2] < n[1] + span ? 0 : all;   /* (not when it reads there) */
 }
+/* a TextureCopy without gaps to just past where it read, and the ones queued after it each a piece further down: a picture
+   moved up in memory, its last piece first. The pieces, this one too, and where the lowest reads (pica_gl.c pica_gl_shift) */
+static int copy_run(const uint32_t *w, uint32_t *lo) {
+    if (!w[3] || w[2] != w[1] + w[3] || w[4] >> 16 || w[5] >> 16) return 0;
+    int n = 1; uint32_t at = w[1];
+    pthread_mutex_lock(&G);
+    for (unsigned i = ahead_r; i != ahead_w; i++, n++) {
+        const uint32_t *x = ahead[i % AHEAD_MAX].w;
+        if ((x[0] & 0xff) != 0x04 || x[1] != at - w[3] || x[2] != at || x[3] != w[3] || x[4] >> 16 || x[5] >> 16) break;
+        at = x[1];
+    }
+    pthread_mutex_unlock(&G);
+    *lo = at;
+    return n;
+}
 /* Federation Force's right eye, whose draws are left out (pica.c): nor are the copies of its picture, which has nothing in
    it, made: the glow's steps down from it and the copy to its framebuffer, which nobody sees (2 ms of a frame of a
    Switch's GX thread, 2026-12-22). What reads those steps' memory then finds the left eye's, the same picture. A copy
@@ -807,6 +822,17 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         break;
     }
     case 0x04:
+        {   /* the pieces of a picture moved in memory: all done at the first */
+            static int left; static uint32_t next, lo;
+            if (left > 0 && w[1] == next) { left--; next -= w[3]; }
+            else { left = copy_run(w, &lo); left = left > 1 && pica_vk_shift(lo, w[1] + w[3], w[3]) ? left - 1 : -1; next = w[1] - w[3]; }
+            if (left >= 0) {
+                pica_vk_scanout_invalidate(w[2], w[2] + w[3]);
+                if (pica_gpu_wrote_recently(w[1], w[1] + w[3])) pica_gpu_wrote(w[2], w[2] + w[3]);
+                irq = GSP_IRQ_PPF; break;
+            }
+            left = 0;
+        }
         if (getenv("PWR_GX_COPYLOG")) {   /* each distinct TextureCopy once: addresses, size, line width/gap, flags */
             static uint32_t seen[32][2]; static int ns; int known = 0;
             for (int i = 0; i < ns; i++) known |= seen[i][0] == w[1] && seen[i][1] == w[2];

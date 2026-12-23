@@ -834,12 +834,13 @@ void pica_gl_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width
         } else { s->fill_lazy = 0; s->hash = hash_at(s->addr, surf_size(s), &s->hgen); }
     }
 }
+static void aliases_covered(uint32_t start, uint32_t end);
 /* gsp.c: a copy and the one queued after it write every byte of this range (the scene's 240 columns into a 256-pixel texture,
    then the 16 beside them): what targets still owed there is not needed. Each had waited for the GPU (Federation Force: a
    small one under the copy's last rows and the glow's last picture, every frame) */
 void pica_gl_covered(uint32_t start, uint32_t end, int nobody) {   /* nobody: nothing writes it either, nor reads it before it is drawn over: the targets' pictures stay as they are */
     if (state != 1 || !chain_on()) return;
-    pica_gl_alias_discard(start, end);
+    pica_gl_alias_discard(start, end); aliases_covered(start, end);
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i]; const uint32_t size = surf_size(s);
         if (s->depth || start >= s->addr + size || s->addr >= end) continue;
@@ -2036,12 +2037,13 @@ static void pica_gl_flush_(void) {
    between textures at the internal resolution (rows as pica_vk.c lays them out), and tex_get gives such a texture in
    place of the copied bytes while guest memory there is unchanged. gsp.c skips its CPU copy (1); the copy's bytes are
    read back at 1x without waiting and land when something reads them (alias_writeback: the part the copy wrote). */
-typedef struct { uint32_t addr, w, h, fmt, span, checked_list, cw, ch, vw, sup; uint64_t hash; uint32_t hgen, seq; int valid, deferred, owed; GLuint tex, down, pbo, ssbo; uint8_t *ssbo_map; uint32_t ssbo_have; int by_cs; GLsync fence; } Alias;   /* seq: when it was made (surf_seq); vw: the columns its picture holds (cw, and the strip a fill added) */
+typedef struct { uint32_t addr, w, h, fmt, span, checked_list, cw, ch, vw, sup, till; uint64_t hash; uint32_t hgen, seq; int valid, deferred, owed; GLuint tex, down, pbo, ssbo; uint8_t *ssbo_map; uint32_t ssbo_have; int by_cs; GLsync fence; } Alias;   /* seq: when it was made (surf_seq); vw: the columns its picture holds (cw, and the strip a fill added) */
 /* deferred: its guest bytes not written (only the texture has the copy); cw x ch: the part written; sup: so many of its first
-   bytes are newer in memory (whole tiles; as a target's) */
+   bytes are newer in memory (whole tiles; as a target's); till: from there on they are too (0: none at its end) */
 #define MAX_ALIAS 8
 static Alias aliases[MAX_ALIAS]; static unsigned alias_seq;
 static int gpucopy_off(void) { static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL; return off; }
+static uint32_t alias_end(const Alias *a) { return a->addr + (a->till ? a->till : a->span); }   /* to where its bytes are owed */
 static void alias_free(Alias *a) {
     cs_free(&a->ssbo, &a->ssbo_map, &a->ssbo_have);
     tex_delete(&a->tex); tex_delete(&a->down);
@@ -2104,8 +2106,8 @@ static int alias_current(Alias *a) {   /* its guest bytes are unchanged (checked
 /* the copy just made into a: its read-back at 1x, a fence after it (the caller flushes) */
 static void alias_read(Alias *a);
 static void alias_issue(Alias *a) {
-    if (wb_lazy()) { if (a->fence) { glDeleteSync(a->fence); a->fence = NULL; } a->deferred = 1; a->owed = 1; a->sup = 0; return; }   /* (wb_lazy) */
-    a->sup = 0;
+    if (wb_lazy()) { if (a->fence) { glDeleteSync(a->fence); a->fence = NULL; } a->deferred = 1; a->owed = 1; a->sup = a->till = 0; return; }   /* (wb_lazy) */
+    a->sup = a->till = 0;
     alias_read(a);
 }
 static void alias_read(Alias *a) {
@@ -2140,10 +2142,10 @@ static void alias_writeback(Alias *a) {
     if (a->by_cs) {   /* the tiles the copy wrote: its first ch rows, cw columns (whole tiles) */
         const uint32_t row = a->w * 32, run = (a->cw / 8) * 256;
         for (uint32_t r = 0; r < a->ch / 8; r++) {
-            const uint32_t from = r * row > a->sup ? r * row : a->sup;
-            if (from < r * row + run) memcpy(g_mem + a->addr + from, a->ssbo_map + from, r * row + run - from);
+            const uint32_t from = r * row > a->sup ? r * row : a->sup, owed = alias_end(a) - a->addr, to = r * row + run < owed ? r * row + run : owed;
+            if (from < to) memcpy(g_mem + a->addr + from, a->ssbo_map + from, to - from);
         }
-        a->sup = 0;
+        a->sup = a->till = 0;
         rt_mem_written(a->addr, a->addr + a->span);
         a->hash = hash_at(a->addr, a->span, &a->hgen); a->checked_list = list_no;
         return;
@@ -2158,7 +2160,7 @@ static void alias_writeback(Alias *a) {
             for (uint32_t x = 0; x < a->cw; x++) {
                 uint8_t *q = base + (mx2[x & 7] + my2[r2 & 7] + (x & ~7u) * 8 + (r2 & ~7u) * a->w) * 4;
                 const uint8_t *c = row + (size_t)x * 4;
-                if ((uint32_t)(q - base) < a->sup) continue;
+                if ((uint32_t)(q - base) < a->sup || a->addr + (uint32_t)(q - base) >= alias_end(a)) continue;
                 q[0] = c[3]; q[1] = c[2]; q[2] = c[1]; q[3] = c[0];   /* RGBA8 in memory: A, B, G, R */
             }
         }
@@ -2166,23 +2168,31 @@ static void alias_writeback(Alias *a) {
     glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     if (src) rt_mem_written(a->addr, a->addr + a->span);
-    a->sup = 0;
+    a->sup = a->till = 0;
     a->hash = hash_at(a->addr, a->span, &a->hgen); a->checked_list = list_no;
 }
 static int aliases_touch(uint32_t start, uint32_t end) {
-    for (int i = 0; i < MAX_ALIAS; i++) { const Alias *a = &aliases[i]; if (a->deferred && start < a->addr + a->span && a->addr + a->sup < end) return 1; }
+    for (int i = 0; i < MAX_ALIAS; i++) { const Alias *a = &aliases[i]; if (a->deferred && start < alias_end(a) && a->addr + a->sup < end) return 1; }
     return 0;
 }
 static void aliases_writeback(uint32_t start, uint32_t end) {
-    for (int i = 0; i < MAX_ALIAS; i++) { Alias *a = &aliases[i]; if (a->deferred && start < a->addr + a->span && a->addr + a->sup < end) alias_writeback(a); }
+    for (int i = 0; i < MAX_ALIAS; i++) { Alias *a = &aliases[i]; if (a->deferred && start < alias_end(a) && a->addr + a->sup < end) alias_writeback(a); }
 }
 /* bytes over part of the copies not landed: over their first tiles, the rest lands when something wants it (Federation
    Force's bottom screen is cleared over the scene's copy, then its next frame over the rest); else they land first */
 static void aliases_cut(uint32_t start, uint32_t end) {
     for (int i = 0; i < MAX_ALIAS; i++) {
         Alias *a = &aliases[i];
-        if (!a->deferred || start >= a->addr + a->span || a->addr + a->sup >= end) continue;
-        if (chain_on() && a->fmt == 0 && start <= a->addr + a->sup && !((end - a->addr) % 256)) a->sup = end - a->addr; else alias_writeback(a);
+        if (!a->deferred || start >= alias_end(a) || a->addr + a->sup >= end) continue;
+        if (chain_on() && a->fmt == 0 && start <= a->addr + a->sup && !((end - a->addr) % 256)) { a->sup = end - a->addr; if (end >= alias_end(a)) a->deferred = 0; }
+        else if (chain_on() && a->fmt == 0 && end >= alias_end(a) && !((start - a->addr) % 256)) a->till = start - a->addr;   /* (over its last ones) */
+        else alias_writeback(a);
+    }
+}
+static void aliases_covered(uint32_t start, uint32_t end) {   /* (pica_gl_covered: the first bytes of some) */
+    for (int i = 0; i < MAX_ALIAS; i++) {
+        Alias *a = &aliases[i];
+        if (a->deferred && a->fmt == 0 && start <= a->addr + a->sup && end > a->addr + a->sup && end < alias_end(a) && !((end - a->addr) % 256)) a->sup = end - a->addr;
     }
 }
 /* the bytes of its range the copy wrote: all of it, or its first rows (a halving into a buffer rounded up to 16 rows; the
@@ -2191,7 +2201,7 @@ static uint32_t alias_written(const Alias *a) { return chain_on() && a->cw == a-
 /* gsp.c: a GX operation overwrites these bytes: copies wholly inside need never land */
 void pica_gl_alias_discard(uint32_t start, uint32_t end) {
     if (state != 1) return;
-    for (int i = 0; i < MAX_ALIAS; i++) { Alias *a = &aliases[i]; if (a->deferred && a->addr + a->sup >= start && a->addr + alias_written(a) <= end) a->deferred = 0; }
+    for (int i = 0; i < MAX_ALIAS; i++) { Alias *a = &aliases[i]; if (a->deferred && a->addr + a->sup >= start && (a->addr + alias_written(a) <= end || alias_end(a) <= end)) a->deferred = 0; }
 }
 static Alias *alias_for(uint32_t out, const Alias *keep) {   /* the alias to make at out: its own, a free one, the oldest */
     Alias *a = NULL;
@@ -2244,7 +2254,9 @@ int pica_gl_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_l
     const uint32_t W = (iw + og) / (8 * bpp), S = (uint32_t)cur_scale, span = (s->h / 8) * (iw + og);
     uint32_t H = 8; while (H < s->h) H <<= 1;   /* the texture's shape: its width from the stride, a power-of-two height */
     if (batch_open) pica_gl_flush();
-    Alias *a = alias_for(out, NULL);
+    const Alias *past = NULL;   /* (a copy at this place that still owes bytes past this one: alias_under takes them from its picture) */
+    for (int i = 0; i < MAX_ALIAS && !past; i++) { const Alias *c = &aliases[i]; if (c->deferred && c->addr == out && c->sup >= span && c->sup < alias_end(c) - c->addr) past = c; }
+    Alias *a = alias_for(out, past);
     const uint32_t oa = a->addr, os = a->span;
     if (!a->tex || a->w != W || a->h != H) {
         tex_delete(&a->tex); tex_delete(&a->down);
@@ -2259,6 +2271,86 @@ int pica_gl_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_l
     GPU_MARK("-");
     glFlush();
     alias_rehash(a, oa, os); a->checked_list = list_no;   /* the bytes there now, which the copy's stand for */
+    return 1;
+}
+
+/* gsp.c's run of TextureCopies that moves [lo, hi) up by `by` bytes, last piece first (Federation Force's Blast Ball: the
+   glow's last picture, 256x416, by seven tile rows and one tile, to lie where the scene's 240x400 do; eight copies). Each
+   went over bytes on their way from the GPU, so the first waited until it had drawn all there was, 7 ms (2026-12-22). Here
+   the texture that comes out, as wide as the target at lo, is put together tile by tile from the targets whose bytes lie
+   there, before and after the move; its own bytes are made when wanted, as a copy's. 1 when done.
+   PWR_GL_NO_SHIFT=1: left to the CPU; PWR_GL_SHIFT_CHECK=1 (a test): its bytes against the CPU's */
+int pica_gl_shift(uint32_t lo, uint32_t hi, uint32_t by) {
+    static int on = -1, check; if (on < 0) { on = getenv("PWR_GL_NO_SHIFT") == NULL; check = getenv("PWR_GL_SHIFT_CHECK") != NULL; }
+    if (!on || !gl_here() || gpucopy_off() || !chain_on() || !by || by % 256 || hi <= lo || (hi - lo) % 256) return 0;
+    if (batch_open) pica_gl_flush();
+    const Surf *t = NULL;
+    for (int i = 0; i < nsurf; i++) { const Surf *s = &surfs[i]; if (!s->depth && !s->sub && s->fmt == 0 && s->addr == lo && s->wb_pending && !s->sup && (!t || (int32_t)(s->draw_seq - t->draw_seq) > 0)) t = s; }
+    if (!t || (t->w & 7)) return 0;
+    const uint32_t W = t->w, tw = W / 8, to = hi + by - lo; uint32_t H = 8; while (W * H * 4 < to) H <<= 1;
+    const uint32_t span = W * H * 4;
+    if (H > 1024 || aliases_touch(lo, lo + span)) return 0;
+    Surf *o[8]; int n = 0;   /* whose bytes lie there */
+    for (int i = 0; i < nsurf; i++) {
+        Surf *s = &surfs[i];
+        if (s->depth || !s->wb_pending || s->addr + s->sup >= lo + span || lo >= s->addr + surf_size(s)) continue;
+        if (n == 8 || s->sub || s->fmt != 0 || (s->w & 7) || (s->h & 7) || s->addr < lo || (s->addr - lo) % 256 || s->sup % 256) return 0;
+        o[n++] = s;
+    }
+    struct { Surf *s; uint32_t sc, sr, dc, dr, w, h; } r[48]; int nr = 0;   /* rectangles of tiles, source and target */
+    for (uint32_t k = 0; k < span / 256;) {
+        const uint32_t at = k * 256, moved = at >= by && at < to, from = lo + at - (moved ? by : 0), dc = k % tw, dr = k / tw;
+        Surf *s = NULL;
+        for (int i = 0; i < n; i++) if (from >= o[i]->addr + o[i]->sup && from < o[i]->addr + surf_size(o[i])) { if (s) return 0; s = o[i]; }
+        if (!s) return 0;
+        const uint32_t sk = (from - s->addr) / 256, stw = s->w / 8, sc = sk % stw, sr = sk / stw;
+        uint32_t w = tw - dc < stw - sc ? tw - dc : stw - sc;
+        const uint32_t kind = ((at < by ? by : at < to ? to : span) - at) / 256; if (w > kind) w = kind;   /* (to where the moved ones begin or end) */
+        for (int i = 0; i < n; i++) if (o[i] != s && o[i]->addr + o[i]->sup > from && (o[i]->addr + o[i]->sup - from) / 256 < w) w = (o[i]->addr + o[i]->sup - from) / 256;
+        int m = 0; while (m < nr && !(r[m].s == s && r[m].sc == sc && r[m].dc == dc && r[m].w == w && r[m].sr + r[m].h == sr && r[m].dr + r[m].h == dr)) m++;
+        if (m < nr) r[m].h++;
+        else { if (nr == 48) return 0; r[nr].s = s; r[nr].sc = sc; r[nr].sr = sr; r[nr].dc = dc; r[nr].dr = dr; r[nr].w = w; r[nr].h = 1; nr++; }
+        k += w;
+    }
+    aliases_overwritten(lo, lo + span, NULL);
+    Alias *a = alias_for(lo, NULL);
+    if (!a) return 0;
+    const uint32_t oa = a->addr, os = a->span, S = (uint32_t)cur_scale;
+    if (!a->tex || a->w != W || a->h != H) { tex_delete(&a->tex); tex_delete(&a->down); a->tex = tex_new(W * S, H * S, 0, 1); }
+    GPU_MARK("a picture moved in memory");
+    for (int m = 0; m < nr; m++) {
+        const GLint sx = (GLint)(r[m].sc * 8 * S), sy = (GLint)((r[m].s->h - 8 * (r[m].sr + r[m].h)) * S), dx = (GLint)(r[m].dc * 8 * S), dy = (GLint)((H - 8 * (r[m].dr + r[m].h)) * S);
+        const GLint pw = (GLint)(r[m].w * 8 * S), ph = (GLint)(r[m].h * 8 * S);
+        blit_color(r[m].s->tex, sx, sy, sx + pw, sy + ph, a->tex, dx, dy, dx + pw, dy + ph, GL_NEAREST);
+    }
+    a->addr = lo; a->w = W; a->h = H; a->fmt = 0; a->span = span; a->valid = 1; a->cw = a->vw = W; a->ch = H; a->seq = ++surf_seq;
+    alias_issue(a);
+    GPU_MARK("-");
+    uint8_t *mine = NULL;
+    if (check && (mine = malloc(span))) {   /* its bytes, then the CPU's way to the same */
+        static unsigned done, bad;
+        if (a->owed) alias_read(a);
+        if (a->by_cs) {
+            glClientWaitSync(a->fence, GL_SYNC_FLUSH_COMMANDS_BIT, 5000000000ull);
+            memcpy(mine, a->ssbo_map, span);
+            a->deferred = 0;
+            for (int i = 0; i < n; i++) wb_complete(o[i]);
+            memmove(g_mem + lo + by, g_mem + lo, hi - lo);
+            rt_mem_written(lo, lo + span);
+            uint32_t differ = 0, first = 0; for (uint32_t i = 0; i < span; i++) if (mine[i] != g_mem[lo + i]) { if (!differ) first = i; differ++; }
+            done++; bad += differ != 0;
+            if (differ ? bad <= 20 : done % 50 == 1) fprintf(stderr, "pica_gl: %u pictures moved (%d pieces), %u not as the CPU's: this one %u of %u bytes, the first at %x (%02x, %02x)\n", done, nr, bad, differ, span, first, mine[first], g_mem[lo + first]);
+        }
+        free(mine);
+    }
+    glFlush();
+    alias_rehash(a, oa, os); a->checked_list = list_no;
+    for (int i = 0; i < nsurf; i++) {   /* the targets' bytes there are no longer theirs */
+        Surf *s = &surfs[i]; const uint32_t e = s->addr + surf_size(s);
+        if (s->depth || s->addr >= lo + span || lo >= e) continue;
+        if (s->wb_pending) { if (e <= lo + span) { wb_drop(s); s->sup = 0; } else if (lo + span - s->addr > s->sup) s->sup = lo + span - s->addr; }
+        s->synced = 0;
+    }
     return 1;
 }
 
@@ -2319,31 +2411,33 @@ int pica_gl_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t
     if (!chain_on() || !gl_here() || gpucopy_off()) return 0;
     if (batch_open) pica_gl_flush();
     const uint32_t ow = (out_line & 0xffff) * 16, og = (out_line >> 16) * 16, iw = (in_line & 0xffff) * 16, ig = (in_line >> 16) * 16;
-    if (!ow || !size || size % ow || (size & 3)) return 0;
+    if (!ow || !size || size % ow || (size & 3)) { FL_SAY("  strip left to the CPU (%d)\n", 1); return 0; }
     const uint32_t chunks = size / ow, last = out + (chunks - 1) * (ow + og) + ow;
     Alias *a = NULL;
     for (int i = 0; i < MAX_ALIAS && !a; i++) { Alias *c = &aliases[i]; if (c->valid && c->fmt == 0 && c->tex && out >= c->addr && last <= c->addr + c->span) a = c; }
-    if (!a) return 0;
+    if (!a) { FL_SAY("  strip left to the CPU (%d)\n", 2); return 0; }
     const uint32_t row = a->w * 32, off = out - a->addr;   /* row: one tile row (8 pixel rows) of RGBA8 */
-    if (ow + og != row || off % 256 || ow % 256 || (off % row) + ow > row) return 0;
+    if (ow + og != row || off % 256 || ow % 256 || (off % row) + ow > row) { FL_SAY("  strip left to the CPU (%d)\n", 3); return 0; }
     const uint32_t x0 = (off % row) / 256 * 8, wpx = ow / 256 * 8, r0 = off / row * 8, rows = chunks * 8;
-    if (r0 + rows > a->h) return 0;
-    /* the source's bytes must be what is there: no copy over them, every target there cleared by a fill since its draws */
+    if (r0 + rows > a->h) { FL_SAY("  strip left to the CPU (%d)\n", 4); return 0; }
+    /* the source's bytes must be what is there: no copy over them, every target there cleared by a fill since its draws, or
+       written over since (one of the menus', left from before a match, had every strip in it copied by the CPU: 10 ms of
+       waits a frame, 2026-12-22) */
     const uint32_t ispan = iw ? size + (size / iw) * ig : size;
-    for (int i = 0; i < MAX_ALIAS; i++) if (aliases[i].valid && in < aliases[i].addr + aliases[i].span && aliases[i].addr < in + ispan) return 0;
+    for (int i = 0; i < MAX_ALIAS; i++) if (aliases[i].valid && in < aliases[i].addr + aliases[i].span && aliases[i].addr < in + ispan) { FL_SAY("  strip left to the CPU (%d)\n", 5); return 0; }
     for (int i = 0; i < nsurf; i++) {
         const Surf *t = &surfs[i]; const uint32_t te = t->addr + surf_size(t);
-        if (in < te && t->addr < in + ispan && (!t->pending_clear || t->wb_pending)) return 0;
-        if (t->wb_pending && out < te && t->addr + t->sup < last) return 0;   /* (a target's bytes on their way to the strip) */
+        if (in < te && t->addr < in + ispan && (t->wb_pending || (!t->pending_clear && t->synced))) { FL_SAY("  strip left to the CPU (6): target %08x %ux%u\n", t->addr, t->w, t->h); return 0; }
+        if (t->wb_pending && out < te && t->addr + t->sup < last) { FL_SAY("  strip left to the CPU (%d)\n", 7); return 0; }   /* (a target's bytes on their way to the strip) */
     }
-    for (int i = 0; i < MAX_ALIAS; i++) if (&aliases[i] != a && aliases[i].deferred && aliases[i].addr + aliases[i].sup < last && out < aliases[i].addr + aliases[i].span) return 0;
+    for (int i = 0; i < MAX_ALIAS; i++) if (&aliases[i] != a && aliases[i].deferred && aliases[i].addr + aliases[i].sup < last && out < alias_end(&aliases[i])) { FL_SAY("  strip left to the CPU (%d)\n", 8); return 0; }
     uint32_t v; memcpy(&v, g_mem + in, 4);   /* one word throughout (the source's gaps skipped) */
     for (uint32_t done = 0, p = in; done < size;) {
         const uint32_t run = iw && iw < size - done ? iw : size - done;
-        for (uint32_t i = 0; i < run; i += 4) { uint32_t x; memcpy(&x, g_mem + p + i, 4); if (x != v) return 0; }
+        for (uint32_t i = 0; i < run; i += 4) { uint32_t x; memcpy(&x, g_mem + p + i, 4); if (x != v) { FL_SAY("  strip left to the CPU (%d)\n", 9); return 0; } }
         done += run; p += run + (iw ? ig : 0);
     }
-    if (!alias_current(a)) return 0;
+    if (!alias_current(a)) { FL_SAY("  strip left to the CPU (%d)\n", 10); return 0; }
     for (uint32_t k = 0; k < chunks; k++) { uint8_t *d = g_mem + out + k * (ow + og); for (uint32_t i = 0; i < ow; i += 4) memcpy(d + i, &v, 4); }
     rt_mem_written(out, last);
     const uint8_t *b = (const uint8_t *)&v;   /* RGBA8 in memory: A, B, G, R */
@@ -2372,16 +2466,24 @@ static int alias_under(Surf *t) {
     for (int i = 0; i < MAX_ALIAS && !a; i++) { Alias *c = &aliases[i]; if (c->valid && c->deferred && c->addr == t->addr && c->w == t->w && c->fmt == 0) a = c; }
     if (!a || a->vw != a->w || (a->ch & 7) || a->addr + a->span > end || !alias_current(a)) return 0;
     if ((int32_t)(t->draw_seq - a->seq) > 0) return 0;   /* (drawn since) */
-    for (int i = 0; i < MAX_ALIAS; i++) if (&aliases[i] != a && aliases[i].deferred && aliases[i].addr < end && t->addr < aliases[i].addr + aliases[i].span) return 0;
-    for (int i = 0; i < nsurf; i++) { const Surf *s = &surfs[i]; if (s != t && s->wb_pending && s->addr < end && t->addr < s->addr + surf_size(s) && (int32_t)(s->draw_seq - a->seq) > 0) return 0; }
     const uint32_t S = (uint32_t)cur_scale, rows = a->ch < t->h ? a->ch : t->h;
+    Alias *b = NULL;   /* an older copy here, owing just the rows past this one (pica_gl_shift) */
+    for (int i = 0; i < MAX_ALIAS; i++) {
+        Alias *c = &aliases[i];
+        if (c == a || !c->deferred || c->addr >= end || t->addr >= alias_end(c)) continue;
+        if (b || c->addr != t->addr || c->w != t->w || c->fmt != 0 || c->vw != c->w || c->sup < a->w * a->ch * 4 || c->sup > a->w * rows * 4 || alias_end(c) < end || (int32_t)(a->seq - c->seq) <= 0) return 0;
+        b = c;
+    }
+    for (int i = 0; i < nsurf; i++) { const Surf *s = &surfs[i]; if (s != t && s->wb_pending && s->addr < end && t->addr < s->addr + surf_size(s) && (int32_t)(s->draw_seq - a->seq) > 0) return 0; }
     wb_complete_range(t->addr, end, t);        /* other targets' bytes there, older than the copy, */
     static int tail_lands = -1; if (tail_lands < 0) tail_lands = getenv("PWR_GL_TAIL_LANDS") != NULL;
     /* its own rows past the copy: its picture holds them when its bytes are on their way (but for the first ones a fill
        or the halving wrote, which the copy covers), or when memory is unchanged since it was drawn */
     const int own = !tail_lands && ((t->wb_pending && t->sup <= a->w * a->ch * 4) || (!t->wb_pending && t->synced && (surf_fill_hash(t), hash_mem(t->addr, end - t->addr) == t->hash)));
     if (t->wb_pending) { if (t->sup && !own) wb_complete(t); else wb_drop(t); }
-    if (rows < t->h && !own) surf_upload_from(t, rows);
+    if (b && rows < t->h && !own) blit_color(b->tex, 0, (GLint)((b->h - t->h) * S), (GLint)(t->w * S), (GLint)((b->h - rows) * S), t->tex, 0, 0, (GLint)(t->w * S), (GLint)((t->h - rows) * S), GL_NEAREST);
+    else if (rows < t->h && !own) surf_upload_from(t, rows);
+    if (b) { if (alias_end(b) <= end) b->deferred = 0; else b->sup = end - b->addr; }   /* (this target's to land) */
     blit_color(a->tex, 0, (GLint)((a->h - rows) * S), (GLint)(t->w * S), (GLint)(a->h * S), t->tex, 0, (GLint)((t->h - rows) * S), (GLint)(t->w * S), (GLint)(t->h * S), GL_NEAREST);
     a->deferred = 0; a->valid = 0;
     t->fill_lazy = 0; t->hash = hash_at(t->addr, surf_size(t), &t->hgen); t->synced = 1; t->pending_clear = 0; t->draw_seq = ++surf_seq;
@@ -2396,8 +2498,8 @@ static int alias_tiles(Surf *t) {
     if (!chain_on() || t->depth || t->sub || t->fmt != 0 || (t->w & 7) || (t->h & 7)) return 0;
     const uint32_t ta = t->addr, te = ta + surf_size(t), S = (uint32_t)cur_scale, tw = t->w / 8;
     Alias *a = NULL;
-    for (int i = 0; i < MAX_ALIAS; i++) { Alias *c = &aliases[i]; if (c->deferred && ta < c->addr + c->span && c->addr + c->sup < te) { if (a) return 0; a = c; } }
-    if (!a || !a->valid || a->fmt != 0 || a->sup || a->vw != a->w || (a->ch & 7) || ta < a->addr || te > a->addr + a->w * a->ch * 4 || (ta - a->addr) % 256 || !alias_current(a)) return 0;
+    for (int i = 0; i < MAX_ALIAS; i++) { Alias *c = &aliases[i]; if (c->deferred && ta < alias_end(c) && c->addr + c->sup < te) { if (a) return 0; a = c; } }
+    if (!a || !a->valid || a->till || a->fmt != 0 || a->sup || a->vw != a->w || (a->ch & 7) || ta < a->addr || te > a->addr + a->w * a->ch * 4 || (ta - a->addr) % 256 || !alias_current(a)) return 0;
     if ((int32_t)(t->draw_seq - a->seq) > 0) return 0;   /* (drawn since) */
     for (int i = 0; i < nsurf; i++) { const Surf *s = &surfs[i]; if (s != t && s->wb_pending && s->addr + s->sup < te && ta < s->addr + surf_size(s) && (int32_t)(s->draw_seq - a->seq) > 0) return 0; }
     const uint32_t atw = a->w / 8, t0 = (ta - a->addr) / 256;
