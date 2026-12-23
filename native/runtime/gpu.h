@@ -45,7 +45,7 @@ int pica_vk_owed_asked(void);
 void pica_vk_ask_vblank(void);
 int pica_vk_bottom_pixels(uint32_t addr, uint8_t *out);
 void pica_vk_alias_discard(uint32_t start, uint32_t end);   /* gsp.c, after a TextureCopy */
-void pica_vk_covered(uint32_t start, uint32_t end);   /* gsp.c: two copies write all of it (OpenGL's) */
+void pica_vk_covered(uint32_t start, uint32_t end, int nobody);   /* gsp.c: two copies write all of it (OpenGL's) */
 int pica_vk_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line);   /* gsp.c: one word into a GPU-only copy */
 int pica_vk_copy_overtakes(void);   /* gsp.c: a GPU TextureCopy notes what it overwrites on downloads not landed (no sync first) */
 void pica_vk_alias_invalidate(uint32_t start, uint32_t end);   /* pica.c: the GPU copies over those bytes are stale */

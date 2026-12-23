@@ -837,17 +837,19 @@ void pica_gl_filled(uint32_t start, uint32_t end, uint32_t value, uint32_t width
 /* gsp.c: a copy and the one queued after it write every byte of this range (the scene's 240 columns into a 256-pixel texture,
    then the 16 beside them): what targets still owed there is not needed. Each had waited for the GPU (Federation Force: a
    small one under the copy's last rows and the glow's last picture, every frame) */
-void pica_gl_covered(uint32_t start, uint32_t end) {
+void pica_gl_covered(uint32_t start, uint32_t end, int nobody) {   /* nobody: nothing writes it either, nor reads it before it is drawn over: the targets' pictures stay as they are */
     if (state != 1 || !chain_on()) return;
     pica_gl_alias_discard(start, end);
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i]; const uint32_t size = surf_size(s);
         if (s->depth || start >= s->addr + size || s->addr >= end) continue;
+        if (nobody && s->pending_clear && s->synced && !s->wb_pending) continue;   /* (a fill still to come) */
         if (s->wb_pending) {
             if (s->addr + s->sup >= start && s->addr + size <= end) { wb_drop(s); s->sup = 0; }
             else if (s->addr + s->sup >= start && end > s->addr + s->sup && !((end - s->addr) % (64 * surf_bpp(s))) && !(s->w & 7) && !(s->h & 7)) s->sup = end - s->addr;
         }
         s->synced = 0;   /* (its picture is not what is there) */
+        if (nobody && s->addr >= start && s->addr + size <= end) { s->fill_lazy = 0; s->hash = hash_at(s->addr, size, &s->hgen); s->synced = 1; s->pending_clear = 0; }
     }
 }
 /* gsp.c: a GX operation reads these guest bytes: a depth target there is written back from now on */

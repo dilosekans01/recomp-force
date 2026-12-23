@@ -2945,11 +2945,19 @@ VkResult video_queue_submit(uint32_t n, const VkCommandBuffer *cbs, VkFence f) {
     return r;
 }
 
+#ifdef __SWITCH__
+/* The game ends, and the program with it: its graphics are not taken down. The driver waited without end for work the GX
+   worker had not sent yet, or that worker drew on without them (the Switch's error screen; 2026-12-22) */
+int g_video_left;
+#endif
 void video_shutdown(void) {
 #ifdef __SWITCH__
     if (handed_over) return;   /* (the game takes the window over) */
 #endif
     safe_end();
+#ifdef __SWITCH__
+    if (g_video_left) return;
+#endif
     if (dev) { queue_acquire(); vk_wait_device(dev); queue_release(); if (gpu_ok) rf_overlay_shutdown(); }
 #ifdef RF_OPENGL
     if (use_gl) vgl_shutdown();

@@ -650,6 +650,38 @@ static uint32_t copy_pair(const uint32_t *w, uint32_t ow, uint32_t og) {
     const uint32_t iw = (n[4] & 0xffff) * 16, ig = (n[4] >> 16) * 16, span = iw ? n[3] + n[3] / iw * ig : n[3];
     return n[1] < w[2] + all && w[2] < n[1] + span ? 0 : all;   /* (not when it reads there) */
 }
+/* Federation Force's right eye, whose draws are left out (pica.c): nor are the copies of its picture, which has nothing in
+   it, made: the glow's steps down from it and the copy to its framebuffer, which nobody sees (2 ms of a frame of a
+   Switch's GX thread, 2026-12-22). What reads those steps' memory then finds the left eye's, the same picture. A copy
+   of anything else goes on (the left eye's last step kept for its next frame comes in between).
+   The Switch's; elsewhere PWR_RIGHT_COPIES=0. PWR_RIGHT_COPIES=1: made, as before */
+int pica_right_eye_left_out(void);
+static int right_copy_out(const uint32_t *w) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("PWR_RIGHT_COPIES");
+#ifdef __SWITCH__
+        on = !e || !atoi(e);
+#else
+        on = e && !atoi(e);
+#endif
+    }
+    static struct { uint32_t from, to; } r[8]; static int n; static uint32_t scene;
+    const uint32_t cmd = w[0] & 0xff;
+    if (!on || (cmd != 0x03 && cmd != 0x04)) return 0;
+    const int whole = cmd == 0x03 && w[3] == (400u << 16 | 240u);
+    if (!pica_right_eye_left_out()) { if (whole) scene = w[1]; n = 0; return 0; }   /* (the left eye's to its framebuffer: from where) */
+    if (whole && w[1] == scene) { void pica_overlay_transfer(uint32_t in, uint32_t in_dim); pica_overlay_transfer(w[1], w[3]); n = 0; return 1; }   /* (the frame's order goes on) */
+    int out = scene && w[1] >= scene && w[1] < scene + 240u * 400u * 4u;
+    for (int i = 0; i < n && !out; i++) out = (w[1] >= r[i].from && w[1] < r[i].to) || (cmd == 0x04 && w[2] >= r[i].from && w[2] < r[i].to);   /* (or into one: the columns beside it) */
+    if (!out) return 0;
+    uint32_t to;
+    if (cmd == 0x03) to = w[2] + (w[4] & 0xffff) * (w[4] >> 16) * 4;
+    else { const uint32_t ow = (w[5] & 0xffff) * 16, og = (w[5] >> 16) * 16; to = w[2] + (ow ? (w[3] + ow - 1) / ow * (ow + og) : w[3]); }
+    if (cmd == 0x04 && !n) pica_vk_covered(w[2], to, 1);   /* (what the scene's copy, with the columns beside it, would have been written over: nothing needs it) */
+    if (n < 8) { r[n].from = w[2]; r[n].to = to; n++; }
+    return 1;
+}
 static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
     g_gsp_gx_cmds++;
     uint32_t wc[8];
@@ -659,6 +691,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         if (nothing) { irqs[0] = GSP_IRQ_PPF; irqs[1] = -1; return; }
         if (from != w[1]) { memcpy(wc, w, sizeof wc); wc[1] = from; w = wc; }
     }
+    if (right_copy_out(w)) { if (gsp_frame_log()) fprintf(stderr, "fl: %u gx%02x %08x %08x left out (the right eye's)\n", g_gsp_top_swaps, w[0] & 0xff, w[1], w[2]); irqs[0] = GSP_IRQ_PPF; irqs[1] = -1; return; }
     if (gsp_frame_log()) fprintf(stderr, "fl: %u gx%02x %08x %08x %08x %08x %08x %08x %08x\n", g_gsp_top_swaps, w[0] & 0xff, w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
     GXT("start %02x %08x %x\n", w[0] & 0xff, w[1], w[2]);
     k_ev(0x10, w[0] & 0xff, w[2]);
@@ -740,7 +773,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
             uint32_t ow = (w[5] & 0xffff) * 16, og = (w[5] >> 16) * 16, ospan = ow ? w[3] + (w[3] / ow + 1) * og : w[3];
             pica_vk_alias_discard(w[2], w[2] + ospan);
             const uint32_t exact = ow ? w[3] + (w[3] - 1) / ow * og : w[3], pair = w[3] ? copy_pair(w, ow, og) : 0;   /* (to its last byte) */
-            if (pair) pica_vk_covered(w[2], w[2] + pair);
+            if (pair) pica_vk_covered(w[2], w[2] + pair, 0);
             if (!pica_vk_copy_overtakes()) pica_vk_sync_range(w[2], w[2] + exact);
             /* a copy of drawn memory: what it writes is the GPU's too (pica.c: the texture dump leaves it out) */
             uint32_t iw = (w[4] & 0xffff) * 16, ig = (w[4] >> 16) * 16, ispan = iw ? w[3] + (w[3] / iw + 1) * ig : w[3];
