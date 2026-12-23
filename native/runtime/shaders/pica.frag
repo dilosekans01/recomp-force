@@ -28,6 +28,15 @@ layout(std140) uniform Draw {
     vec4 lspot[8];     // spot direction (decoded s1.11)
     vec4 latt[8];      // x = distance attenuation bias, y = scale (decoded f20)
     vec4 misc;         // x = depth scale, y = depth offset
+#ifdef DECODED
+    // OpenGL (pica_gl.c): the packed colors taken apart once a draw on the processor, not for every light of every pixel
+    vec4 lcol[32];     // 4 * light + 0-3: 0x140 + 0x10 * light + 0-3 (first and second highlight, diffuse, ambient)
+    vec4 lamb;         // 0x1C0
+    vec4 konst[6];     // the combiner stages' constants
+    vec4 bufcol;       // 0x0FD
+    vec4 fogcol;       // 0x0E1
+    vec4 border[3];    // the texture units' border colors
+#endif
 } u;
 #ifdef VULKAN
 layout(set = 0, binding = 1, std430) readonly buffer Lut { uint lut[]; };   // 24 x 256 lighting LUT entries, then 128 fog LUT entries
@@ -36,8 +45,12 @@ layout(set = 0, binding = 2) uniform sampler2D tex0;
 layout(set = 0, binding = 3) uniform sampler2D tex1;
 layout(set = 0, binding = 4) uniform sampler2D tex2;
 #else
+#ifdef DECODED
+uniform samplerBuffer lut;    // the same entries taken apart, as RG32F texels: x + y * the place between two entries
+#else
 uniform usamplerBuffer lut;   // the same entries, as R32UI texels
 #define LUT(i) texelFetch(lut, int(i)).r
+#endif
 uniform sampler2D tex0;
 uniform sampler2D tex1;
 uniform sampler2D tex2;
@@ -72,6 +85,21 @@ layout(constant_id = 36) const uint SC_LSCL = 0u; layout(constant_id = 37) const
 #endif
 // per-stage selectors (constant arrays of specialization constants are not allowed); the TEV loop is unrolled, so i is a constant
 uint sc6(uint i, uint a, uint b, uint c, uint d, uint e, uint f) { return i == 0u ? a : i == 1u ? b : i == 2u ? c : i == 3u ? d : i == 4u ? e : f; }
+#ifdef DECODED
+#define LIGHT_COLOR(id, k) u.lcol[4u * (id) + (k)].rgb
+#define LIGHT_AMBIENT u.lamb.rgb
+#define TEV_KONST(i) u.konst[i]
+#define BUFFER_COLOR u.bufcol
+#define FOG_COLOR u.fogcol
+#define BORDER(unit) u.border[unit]
+#else
+#define LIGHT_COLOR(id, k) light_color(R(0x140u + 0x10u * (id) + (k)))
+#define LIGHT_AMBIENT light_color(R(0x1C0u))
+#define TEV_KONST(i) rgba8(R(tev_base[i] + 3u))
+#define BUFFER_COLOR rgba8(R(0x0FDu))
+#define FOG_COLOR rgba8(R(0x0E1u))
+#define BORDER(unit) rgba8(R(unit == 0 ? 0x081u : unit == 1 ? 0x091u : 0x099u))
+#endif
 vec4 rgba8(uint v) { return vec4(float(v & 255u), float((v >> 8) & 255u), float((v >> 16) & 255u), float(v >> 24)) / 255.0; }
 
 vec4 sample_unit(int unit, vec2 uv) {
@@ -81,16 +109,20 @@ vec4 sample_unit(int unit, vec2 uv) {
     if (SC_ON != 0u) { uint b = SC_TEXEN >> (16u + 2u * uint(unit)); bs = (b & 1u) != 0u; bt = (b & 2u) != 0u; }
     else { uint par = R(unit == 0 ? 0x083u : unit == 1 ? 0x093u : 0x09Bu); bs = ((par >> 12) & 7u) == 1u; bt = ((par >> 8) & 7u) == 1u; }
     if ((bs && (uv.x < 0.0 || uv.x > 1.0)) || (bt && (uv.y < 0.0 || uv.y > 1.0)))
-        return rgba8(R(unit == 0 ? 0x081u : unit == 1 ? 0x091u : 0x099u));
+        return BORDER(unit);
     return unit == 0 ? texture(tex0, uv) : unit == 1 ? texture(tex1, uv) : texture(tex2, uv);
 }
 
 // ---- lighting ----
+#ifdef DECODED
+float lut_lookup(uint l, uint idx, float d) { vec2 e = texelFetch(lut, int(l * 256u + (idx & 255u))).xy; return e.x + e.y * d; }
+#else
 float lut_lookup(uint l, uint idx, float d) {
     uint e = LUT(l * 256u + (idx & 255u));
     int diff = int((e >> 12) & 0x7ffu); if (((e >> 23) & 1u) != 0u) diff = -diff;   // sign and magnitude (pica_sw.c lut_lookup)
     return float(e & 0xfffu) / 4095.0 + float(diff) / 2047.0 * d;
 }
+#endif
 vec3 light_color(uint v) { return vec3(float((v >> 20) & 255u), float((v >> 10) & 255u), float(v & 255u)) / 255.0; }
 // the lighting tables each configuration (0x1C3 bits 4-7) has, a bit each: 0 D0, 1 D1, 3 Fresnel, 4-6 reflection blue, green,
 // red (as Azahar's IsLightingSamplerSupported). Configurations 1 and 3-6 were wrong until 2026-12-13: 3 went without D0, its
@@ -160,8 +192,17 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
         if (bump == 1u) { surf_n = m; if (((c0 >> 30) & 1u) == 0u) surf_n.z = sqrt(max(1.0 - m.x * m.x - m.y * m.y, 0.0)); }
         else surf_t = m;
     }
+#ifdef DECODED
+    // (the same rotation: the quaternion's length taken out of the products; a zero one turns nothing)
+    vec4 q = v_quat; float q2 = 2.0 / max(dot(q, q), 1e-30);
+    vec3 normal, tangent;
+    if (bump == 1u && bsel < 3u) normal = surf_n + q2 * cross(q.xyz, cross(q.xyz, surf_n) + surf_n * q.w);
+    else normal = vec3(q2 * (q.x * q.z + q.y * q.w), q2 * (q.y * q.z - q.x * q.w), 1.0 - q2 * (q.x * q.x + q.y * q.y));
+    tangent = surf_t + q2 * cross(q.xyz, cross(q.xyz, surf_t) + surf_t * q.w);
+#else
     vec4 q = v_quat; float ql = length(q); q = ql > 0.0 ? q / ql : vec4(0, 0, 0, 1);
     vec3 normal = qrot(q, surf_n), tangent = qrot(q, surf_t);
+#endif
     vec3 view = v_view, nview = normalize(view);
     vec3 dsum = vec3(0), ssum = vec3(0);
     float dalpha = 1.0, salpha = 1.0;
@@ -182,7 +223,12 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
         uint lcfg = L_CFG(id);
         bool directional = (lcfg & 1u) != 0u, two_sided = ((lcfg >> 1) & 1u) != 0u;
         vec3 pos = u.lpos[id].xyz;
+#ifdef DECODED
+        vec3 lp3 = directional ? pos : pos + view; float li2 = dot(lp3, lp3), lin = inversesqrt(li2);
+        vec3 lv = lp3 * lin;
+#else
         vec3 lv = normalize(directional ? pos : pos + view);
+#endif
         vec3 half_v = nview + lv;
 #ifndef GENERIC_SELECTS
         bool have[7];
@@ -190,7 +236,11 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
 #endif
         float dist_att = 1.0, spot_att = 1.0;
         if (((c1 >> (24u + id)) & 1u) == 0u) {
+#ifdef DECODED
+            float d = directional ? length(view + pos) : li2 * lin;
+#else
             float d = length(view + pos);
+#endif
             float sm = clamp(u.latt[id].y * d + u.latt[id].x, 0.0, 1.0);
             float fl = min(floor(sm * 256.0), 255.0);
             dist_att = lut_lookup(16u + id, uint(fl), sm * 256.0 - fl);
@@ -207,8 +257,8 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
             if (((c0 >> 2) & 1u) != 0u) dalpha = fr;
             if (((c0 >> 3) & 1u) != 0u) salpha = fr;
         }
-        vec3 spec0 = light_color(R(b)) * d0;
-        vec3 spec1 = light_color(R(b + 1u)) * refl * d1;
+        vec3 spec0 = LIGHT_COLOR(id, 0u) * d0;
+        vec3 spec1 = LIGHT_COLOR(id, 1u) * refl * d1;
         float ndl = dot(lv, normal); ndl = two_sided ? abs(ndl) : max(ndl, 0.0);
         float clamp_h = ((c0 >> 27) & 1u) != 0u ? (ndl == 0.0 ? 0.0 : 1.0) : 1.0;
         if (((lcfg >> 2) & 3u) != 0u) {
@@ -217,10 +267,10 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
             if (((lcfg >> 3) & 1u) != 0u) spec1 *= g;
         }
         float att = dist_att * spot_att;
-        dsum += (light_color(R(b + 2u)) * ndl + light_color(R(b + 3u))) * att;
+        dsum += (LIGHT_COLOR(id, 2u) * ndl + LIGHT_COLOR(id, 3u)) * att;
         ssum += (spec0 + spec1) * clamp_h * att;
     }
-    dsum += light_color(R(0x1C0u));
+    dsum += LIGHT_AMBIENT;
     prim = clamp(vec4(dsum, dalpha), 0.0, 1.0);
     sec = clamp(vec4(ssum, salpha), 0.0, 1.0);
 }
@@ -296,6 +346,22 @@ float comb1(uint op, float a, float b, float c) {
     return a;
 }
 #endif
+#if defined(DECODED) && defined(SPECIALIZED)
+// one stage (the loop in main, for the others)
+vec4 tev_stage(uint srcs, uint ops, uint cmb, uint scl, bool first, vec4 tex[3], vec4 prev, vec4 buf, vec4 konst, vec4 lp, vec4 ls) {
+    uint s0 = srcs & 15u, s1 = (srcs >> 4) & 15u, s2 = (srcs >> 8) & 15u, a0 = (srcs >> 16) & 15u, a1 = (srcs >> 20) & 15u, a2 = (srcs >> 24) & 15u;
+    if (first) { if (s0 == 15u) s0 = s2; if (s1 == 15u) s1 = s2; if (a0 == 15u) a0 = a2; if (a1 == 15u) a1 = a2; }
+    vec3 c0 = oprgb(ops & 15u, tev_src(s0, tex, prev, buf, konst, lp, ls)), c1 = oprgb((ops >> 4) & 15u, tev_src(s1, tex, prev, buf, konst, lp, ls)),
+         c2 = oprgb((ops >> 8) & 15u, tev_src(s2, tex, prev, buf, konst, lp, ls));
+    float f0 = opa((ops >> 12) & 7u, tev_src(a0, tex, prev, buf, konst, lp, ls)), f1 = opa((ops >> 16) & 7u, tev_src(a1, tex, prev, buf, konst, lp, ls)),
+          f2 = opa((ops >> 20) & 7u, tev_src(a2, tex, prev, buf, konst, lp, ls));
+    uint crgb = cmb & 15u, ca = (cmb >> 16) & 15u;
+    vec4 o;
+    if (crgb == 6u || crgb == 7u) o.rgb = vec3(4.0 * dot(c0 - 0.5, c1 - 0.5)); else o.rgb = comb3(crgb, c0, c1, c2);
+    o.a = crgb == 7u ? o.r : comb1(ca, f0, f1, f2);
+    return vec4(clamp(o.rgb * float(1u << (scl & 3u)), 0.0, 1.0), clamp(o.a * float(1u << ((scl >> 16) & 3u)), 0.0, 1.0));
+}
+#endif
 bool cmp_func(uint f, float a, float b) {
     if (f == 0u) return false; if (f == 1u) return true; if (f == 2u) return a == b; if (f == 3u) return a != b;
     if (f == 4u) return a < b; if (f == 5u) return a <= b; if (f == 6u) return a > b; return a >= b;
@@ -314,8 +380,23 @@ void main() {
     // the combiner buffer lags a stage (as Citra models the hardware): stage 0 reads 0, stage 1 the buffer color
     // stage 0's Previous (source 15) is that stage's third source, and the output before stage 0 is 0 (as Azahar's
     // generator, from the hardware's behavior; pica_sw.c run_tev the same)
-    vec4 prev = vec4(0.0), buf = vec4(0.0), next_buf = rgba8(R(0x0FDu));
+    vec4 prev = vec4(0.0), buf = vec4(0.0), next_buf = BUFFER_COLOR;
     uint bufcfg = SC_ON != 0u ? SC_BUFCFG : R(0x0E0u);
+#if defined(DECODED) && defined(SPECIALIZED)
+    // (the stages written out, each with its constants: left to unroll the loop, the Switch's compiler (Mesa 20.1) kept it,
+    // every selection made at run time; a stage that passes Previous through gives nothing to do)
+#define STAGE(i, SRCS, OPS, CMB, SCL) \
+    if (i == 0u || ((CMB) & 0xF000Fu) != 0u || ((SRCS) & 0xF000Fu) != 0xF000Fu || ((OPS) & 0x700Fu) != 0u || ((SCL) & 0x30003u) != 0u) \
+        prev = tev_stage(SRCS, OPS, CMB, SCL, i == 0u, tex, prev, buf, u.konst[i], lp, ls); \
+    buf = next_buf; \
+    if (i < 4u) { if (((bufcfg >> (8u + i)) & 1u) != 0u) next_buf.rgb = prev.rgb; if (((bufcfg >> (12u + i)) & 1u) != 0u) next_buf.a = prev.a; }
+    STAGE(0u, SC_SRC0, SC_OPS0, SC_CMB0, SC_SCL0)
+    STAGE(1u, SC_SRC1, SC_OPS1, SC_CMB1, SC_SCL1)
+    STAGE(2u, SC_SRC2, SC_OPS2, SC_CMB2, SC_SCL2)
+    STAGE(3u, SC_SRC3, SC_OPS3, SC_CMB3, SC_SCL3)
+    STAGE(4u, SC_SRC4, SC_OPS4, SC_CMB4, SC_SCL4)
+    STAGE(5u, SC_SRC5, SC_OPS5, SC_CMB5, SC_SCL5)
+#else
     UNROLL for (uint i = 0u; i < 6u; i++) {
         uint b = tev_base[i];
         uint srcs = SC_ON != 0u ? sc6(i, SC_SRC0, SC_SRC1, SC_SRC2, SC_SRC3, SC_SRC4, SC_SRC5) : R(b);
@@ -331,7 +412,7 @@ void main() {
         vec4 o;
         {
 #endif
-        vec4 konst = rgba8(R(b + 3u));
+        vec4 konst = TEV_KONST(i);
         vec3 in_rgb[3]; float in_a[3];
         UNROLL for (uint k = 0u; k < 3u; k++) {
             uint sc = (srcs >> (4u * k)) & 15u, sa = (srcs >> (16u + 4u * k)) & 15u;
@@ -354,23 +435,39 @@ void main() {
         }
         prev = o;
     }
+#endif
     // the reference value (bits 8-15) stays a uniform: games animate it (fades, dissolves), and every value would be a new pipeline
+#if defined(DECODED) && defined(SPECIALIZED)
+    // (whether and how it tests from the constants alone: with the reference in the same word the compiler kept the test,
+    // and its discard, in every program, on or off)
+    if ((SC_ALPHA & 1u) != 0u && !cmp_func((SC_ALPHA >> 4) & 7u, floor(prev.a * 255.0 + 0.5), float((R(0x104u) >> 8) & 255u))) discard;
+#else
     uint at = SC_ON != 0u ? SC_ALPHA | (R(0x104u) & 0xFF00u) : R(0x104u);
     // on the 8-bit alpha, as integers (as Azahar; unrounded floats missed EQUAL and moved GREATER's edge)
     if ((at & 1u) != 0u && !cmp_func((at >> 4) & 7u, floor(prev.a * 255.0 + 0.5), float((at >> 8) & 255u))) discard;
+#endif
     // depth = z/w * scale + offset (gl_FragCoord.z = -z/w, see the vertex shaders); 0x06D bit 0 clear = W-buffer: times w
     // (gl_FragCoord.w = 1/w). The world in play is W-buffered (scales like -0.0002, offset 0: depth linear in z), which
     // is not linear across the screen as the rasterizer's depth is, so only this write gives it (as in Azahar).
     bool zbuf = SC_ON != 0u ? SC_ZBUF != 0u : (R(0x06Du) & 1u) != 0u;
+#if defined(DECODED) && defined(NO_FRAG_DEPTH)
+    float fd = gl_FragCoord.z;   // (scale -1, offset 0)
+#else
     float fd = clamp((zbuf ? 1.0 : 1.0 / gl_FragCoord.w) * (u.misc.y - gl_FragCoord.z * u.misc.x), 0.0, 1.0);
+#endif
     if ((bufcfg & 7u) == 5u) {
         // fog: factor from the fog LUT (lut[6144 + i]: bits 13-23 value, 0-12 signed difference, both /2047) at the hardware's
         // depth * 128 (0x0E0 bit 16: 1 - depth)
         float fi = ((bufcfg >> 16) & 1u) != 0u ? (1.0 - fd) * 128.0 : fd * 128.0, i = clamp(floor(fi), 0.0, 127.0);
+#ifdef DECODED
+        vec2 e = texelFetch(lut, 6144 + int(i)).xy;
+        float f = clamp(e.x + e.y * (fi - i), 0.0, 1.0);
+#else
         uint e = LUT(6144u + uint(i));
         int diff = int(e & 0x1fffu); if (diff >= 0x1000) diff -= 0x2000;
         float f = clamp(float((e >> 13) & 0x7ffu) / 2047.0 + float(diff) / 2047.0 * (fi - i), 0.0, 1.0);
-        prev.rgb = f * prev.rgb + (1.0 - f) * rgba8(R(0x0E1u)).rgb;
+#endif
+        prev.rgb = f * prev.rgb + (1.0 - f) * FOG_COLOR.rgb;
     }
     o_col = prev;
 #ifndef NO_FRAG_DEPTH

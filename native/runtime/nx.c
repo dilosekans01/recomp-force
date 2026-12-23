@@ -203,6 +203,11 @@ Result __wrap_nwindowDequeueBuffer(NWindow *nw, s32 *slot, NvMultiFence *fence) 
     return r;
 }
 
+/* the driver hands its commands to the GPU: every vertex they draw is in place first (pica_sw.c aq_shade). (--wrap) */
+void pica_shade_drain(void);
+Result __real_nvGpuChannelKickoff(NvGpuChannel *c);
+Result __wrap_nvGpuChannelKickoff(NvGpuChannel *c) { pica_shade_drain(); return __real_nvGpuChannelKickoff(c); }
+
 /* The display's refreshes (the system's vsync event), for main.c's VBlank ticks: on this program's own 60 Hz clock the ticks
    slid along the refreshes, and at 60 FPS the presenter soon stood waiting for a picture's turn on the screen, the game's
    next VBlank a whole refresh late (2026-12-22). */
@@ -1027,6 +1032,7 @@ void *rf_nx_jit_put(const void *code, size_t bytes, int reset) {
         else fprintf(stderr, "nx: code made at run time: none to be had (0x%x)\n", (unsigned)r);
     }
     if (g_jit_on < 0) return NULL;
+    { extern void pica_shade_drain(void); pica_shade_drain(); }   /* (nothing runs from the buffer while it changes) */
     if (reset) g_jit_used = 0;
     if (!code) return NULL;
     const size_t room = (bytes + 63) & ~(size_t)63;

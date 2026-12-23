@@ -1240,6 +1240,9 @@ static atomic_int compiler_dead;   /* no context for the compiles: no program is
 static pthread_mutex_t save_lock = PTHREAD_MUTEX_INITIALIZER;   /* the binaries, and writing the file */
 static atomic_int cache_dirty;
 static char cache_stamp[256];
+/* without the driver's binaries and with the vertices shaded on the processor (the Switch), the file only names the draws'
+   configurations, which fit any build: kept when the shaders change, or every scene is slow the first time after an update */
+static int cache_file_lists_only(void);
 static const char *cache_file = "pwr_gl_programs.bin";   /* (pwr_gl_programs_sso.bin with separable programs: sso) */
 #define CACHE_MAGIC "MSRGLP01"
 
@@ -1273,7 +1276,9 @@ static void fs_header(char *h, size_t n, int nd, const uint32_t *sc) {
         "SC_OPS0", "SC_OPS1", "SC_OPS2", "SC_OPS3", "SC_OPS4", "SC_OPS5", "SC_CMB0", "SC_CMB1", "SC_CMB2", "SC_CMB3", "SC_CMB4", "SC_CMB5",
         "SC_SCL0", "SC_SCL1", "SC_SCL2", "SC_SCL3", "SC_SCL4", "SC_SCL5", "SC_BUFCFG", "SC_ALPHA", "SC_TEXEN", "SC_LIGHT", "SC_ZBUF",
         "SC_LC0", "SC_LC1", "SC_LNUM", "SC_LPERM", "SC_LABS", "SC_LIN", "SC_LSCL", "SC_LCFG" };
-    int k = snprintf(h, n, "#version 330 core\n%s#define UNROLL\n%sconst uint", sso_ext(), nd ? "#define NO_FRAG_DEPTH\n" : "");
+    /* (DECODED: the packed colors and the tables taken apart here, draw_colors and lut_decode, 2026-12-22: Mesa 20.1 on the
+       Switch ran 482 instructions for a pixel of Federation Force's commonest material, 256 now) */
+    int k = snprintf(h, n, "#version 330 core\n%s#define UNROLL\n#define DECODED\n%s%sconst uint", sso_ext(), sc ? "#define SPECIALIZED\n" : "", nd ? "#define NO_FRAG_DEPTH\n" : "");
     for (int i = 0; i < NSC && k > 0 && (size_t)k < n; i++) k += snprintf(h + k, n - (size_t)k, "%s %s = 0x%Xu", i ? "," : "", names[i], sc ? sc[i] : 0u);
     if (k > 0 && (size_t)k < n) snprintf(h + k, n - (size_t)k, ";");
 }
@@ -1512,7 +1517,8 @@ static void cache_load(void) {
     FILE *f = fopen(cache_file, "rb");
     if (!f) return;
     char magic[8], stamp[sizeof cache_stamp]; uint32_t n = 0; int ok = 1, nv = 0, np = 0, nb = 0;
-    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, CACHE_MAGIC, 8) || fread(stamp, 1, sizeof stamp, f) != sizeof stamp || memcmp(stamp, cache_stamp, sizeof stamp)) {
+    if (fread(magic, 1, 8, f) != 8 || memcmp(magic, CACHE_MAGIC, 8) || fread(stamp, 1, sizeof stamp, f) != sizeof stamp ||
+        (memcmp(stamp, cache_stamp, sizeof stamp) && !(cache_file_lists_only() && !strstr(stamp, "|sso")))) {
         fprintf(stderr, "pica_gl: %s is from another build or graphics driver: programs are made when needed and saved again\n", cache_file);
         fclose(f); return;
     }
@@ -1930,8 +1936,8 @@ int pica_gl_init(void) {
     /* the lighting and fog LUTs on unit 3 (pica.frag's lut); the vertex shader program (pica_vs_prog: 4096 words, then
        128 swizzles) on unit 4; the attributes as vec4s (the interpreter) on unit 5 and as words (the translations' raw
        bytes) on unit 6: texture buffers */
-    glGenBuffers(1, &lut_buf); glBindBuffer(GL_TEXTURE_BUFFER, lut_buf); glBufferData(GL_TEXTURE_BUFFER, sizeof light_lut + sizeof fog_lut, NULL, GL_DYNAMIC_DRAW);
-    glGenTextures(1, &lut_tex); activate(3); glBindTexture(GL_TEXTURE_BUFFER, lut_tex); glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, lut_buf);
+    glGenBuffers(1, &lut_buf); glBindBuffer(GL_TEXTURE_BUFFER, lut_buf); glBufferData(GL_TEXTURE_BUFFER, 25 * 256 * 8, NULL, GL_DYNAMIC_DRAW);
+    glGenTextures(1, &lut_tex); activate(3); glBindTexture(GL_TEXTURE_BUFFER, lut_tex); glTexBuffer(GL_TEXTURE_BUFFER, 0x8230 /* GL_RG32F */, lut_buf);
     glGenBuffers(1, &prog_buf); glBindBuffer(GL_TEXTURE_BUFFER, prog_buf); glBufferData(GL_TEXTURE_BUFFER, sizeof pica_vs_prog, NULL, GL_DYNAMIC_DRAW);
     glGenTextures(1, &prog_tex); activate(4); glBindTexture(GL_TEXTURE_BUFFER, prog_tex); glTexBuffer(GL_TEXTURE_BUFFER, GL_R32UI, prog_buf);
     glGenTextures(1, &attr_f32_tex); activate(5); glBindTexture(GL_TEXTURE_BUFFER, attr_f32_tex); glTexBuffer(GL_TEXTURE_BUFFER, GL_RGBA32F, dbuf);
@@ -2004,6 +2010,9 @@ void pica_gl_flush(void) {
     if (prof_on) prof_report();
 }
 static void pica_gl_flush_(void) {
+#ifdef __SWITCH__
+    { extern void pica_shade_drain(void); pica_shade_drain(); }   /* (read-backs write the game's memory) */
+#endif
     if (!gl_here() || !batch_open) return;
     int issued = 0;
     GPU_MARK("read-backs at a list's end");
@@ -2653,9 +2662,42 @@ static void bloom_scale(uint8_t *fsu) {
     }
 }
 
+static int cache_file_lists_only(void) { return !(get_program_binary && program_binary) && !gpu_vs; }
+
 /* ---------------- draws ---------------- */
-#define UBO_BYTES (129 * 16)      /* pica.frag's Draw: registers 0x040-0x1DF, 8 + 8 + 8 light vectors, misc */
+#define UBO_BYTES (173 * 16)      /* pica.frag's Draw: registers 0x040-0x1DF, 8 + 8 + 8 light vectors, misc, the decoded colors */
 #define VS_UBO_BYTES (126 * 16)   /* the vertex shaders' VsDraw: c[96], ib, iu, perm, omap[2], fa[12], fdef[12], xf */
+/* pica.frag's decoded colors (DECODED), from the draw's registers as they go to it (fsu: bloom_scale's changes too) */
+static void draw_colors(uint8_t *fsu) {
+    static const int tb[6] = { 0x0C0, 0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8 }, bd[3] = { 0x081, 0x091, 0x099 };
+    static float by[256]; if (!by[255]) for (int i = 0; i < 256; i++) by[i] = (float)i / 255.f;
+    const uint32_t *r = (const uint32_t *)fsu - 0x040; float *o = (float *)(fsu + 129 * 16);
+    #define LIGHT(v) do { const uint32_t v_ = (v); o[0] = by[v_ >> 20 & 255]; o[1] = by[v_ >> 10 & 255]; o[2] = by[v_ & 255]; o[3] = 0; o += 4; } while (0)
+    #define COLOR(v) do { const uint32_t v_ = (v); o[0] = by[v_ & 255]; o[1] = by[v_ >> 8 & 255]; o[2] = by[v_ >> 16 & 255]; o[3] = by[v_ >> 24]; o += 4; } while (0)
+    for (int l = 0; l < 8; l++) for (int k = 0; k < 4; k++) LIGHT(r[0x140 + 0x10 * l + k]);
+    LIGHT(r[0x1C0]);
+    for (int i = 0; i < 6; i++) COLOR(r[tb[i] + 3]);
+    COLOR(r[0x0FD]); COLOR(r[0x0E1]);
+    for (int i = 0; i < 3; i++) COLOR(r[bd[i]]);
+    #undef LIGHT
+    #undef COLOR
+}
+/* the lighting tables and the fog's (light_lut, fog_lut) as pica.frag's RG32F texels: an entry's value and its difference to
+   the next. Only the tables that changed go to the GPU. */
+static float lut_f[25 * 256][2];
+static void lut_decode(void) {
+    static uint32_t had[25][256]; static int first = 1;
+    for (int t = 0; t < 25; t++) {
+        const uint32_t *src = t < 24 ? light_lut[t] : fog_lut; const size_t n = t < 24 ? 256 : 128;
+        if (!first && !memcmp(had[t], src, n * 4)) continue;
+        memcpy(had[t], src, n * 4);
+        float (*f)[2] = &lut_f[t * 256];
+        if (t < 24) for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; const float d = (float)(e >> 12 & 0x7ff) / 2047.f; f[i][0] = (float)(e & 0xfff) / 4095.f; f[i][1] = e >> 23 & 1 ? -d : d; }
+        else for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; int d = (int)(e & 0x1fff); if (d >= 0x1000) d -= 0x2000; f[i][0] = (float)(e >> 13 & 0x7ff) / 2047.f; f[i][1] = (float)d / 2047.f; }
+        glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)t * 256 * 8, (GLsizeiptr)(n * 8), f);
+    }
+    first = 0;
+}
 static const GLenum blend_factor[15] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
     GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,
     GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_SRC_ALPHA_SATURATE };
@@ -2702,10 +2744,10 @@ void pica_gl_draw(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t
     PROF(5, pica_gl_draw_(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo));
 }
 /* vcache: the CPU-shaded vertices by cache slot, or NULL to shade on the GPU (pica_vk_draw's meaning) */
-static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
-                          const uint32_t *slots, uint32_t n, int topo) {
-    const int gpu = vcache == NULL;
-    if (!gl_here() || (gpu && !gpu_vs)) return;
+/* where a draw goes: its scale and move in clip space (worked out before its vertices are shaded when they go straight to
+   the GPU's buffer: pica_gl_spot), 0: left out */
+static struct { float msx, msy, ucy, udy, udx, uclip, near_k, near_w; int known; } place;
+static int draw_place(const Vtx *vcache, const uint32_t *vlist_slot, uint32_t nvlist, uint32_t n) {
     /* Samus Returns' single screen: the title menus' backdrop quads on the bottom screen are left out, and the top screen's
        world draws are squeezed to 16:9 and zoomed in clip space (pica_vk.c, the same) */
     float msx = 1, msy = 1, ucy = 0, udy = 0, udx = 0, uclip = 0;   /* (ucy, udy, uclip: pica_sw.c pica_top_ui_scale's g_ui_*) */
@@ -2715,7 +2757,7 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         if (fw == 240 && fh == 320) {
             const uint32_t dim = R(0x082);
             const int quad = n == 6 && (R(0x080) & 1) && (dim >> 16 & 0x7ff) == 1024 && (dim & 0x7ff) == 512 && (R(0x08E) & 15) == 7;
-            if (rf_skip_bottom_draw(quad)) return;
+            if (rf_skip_bottom_draw(quad)) return 0;
         } else rf_bottom_frame();
         if (f24(R(0x041)) == 120.f && f24(R(0x043)) == 200.f) {   /* the top screen's viewport */
             static float world_px;
@@ -2738,6 +2780,33 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             }
         }
     }
+    place.msx = msx; place.msy = msy; place.ucy = ucy; place.udy = udy; place.udx = udx; place.uclip = uclip; place.near_k = near_k; place.near_w = near_w;
+    return 1;
+}
+/* The next draw's vertices, shaded straight into the GPU's mapped buffer (pica_sw.c, the Switch): room for nv of them, for
+   a draw of n indices, and the scale they take; NULL: the draw is left out. as_is: the game's own 16-bit indices, from lo
+   on; in_order: 0, 1, 2 ... */
+static GLintptr spot_off = -1; static const uint16_t *spot_idx; static uint32_t spot_lo; static int spot_in_order;
+static GLsizeiptr draw_worst(size_t verts_and_attrs, size_t nidx) { return (GLsizeiptr)(UBO_BYTES + VS_UBO_BYTES + verts_and_attrs + nidx * 4) + 3 * ubo_align + 256 + (GLsizeiptr)sizeof(Vtx) + 16; }
+int pica_gl_mine(void) { return state == 1 && pthread_equal(owner, pthread_self()); }
+int pica_gl_spot_fits(uint32_t nv, uint32_t n) { return pica_gl_on() && dmap && draw_worst((size_t)nv * sizeof(Vtx), 3 * (size_t)n) + (GLsizeiptr)sizeof(Vtx) <= dbuf_most(); }
+Vtx *pica_gl_spot(uint32_t nv, uint32_t n, const uint16_t *as_is, uint32_t lo, int in_order, float *sx, float *sy) {
+    spot_off = -1; place.known = 0;
+    if (!gl_here() || !dmap || !draw_place(NULL, NULL, nv, n)) return NULL;
+    place.known = 1; *sx = place.msx; *sy = place.msy;
+    dbuf_room(draw_worst((size_t)nv * sizeof(Vtx), 3 * (size_t)n) + (GLsizeiptr)sizeof(Vtx));   /* (the rest of the draw's data fits behind them: one segment, one fence) */
+    spot_off = align_up(dused, (GLintptr)sizeof(Vtx)); dused = spot_off + (GLintptr)((size_t)nv * sizeof(Vtx));
+    spot_idx = as_is; spot_lo = lo; spot_in_order = in_order;
+    return (Vtx *)(dmap + spot_off);
+}
+static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
+                          const uint32_t *slots, uint32_t n, int topo) {
+    const int gpu = vcache == NULL;
+    if (!gl_here() || (gpu && !gpu_vs)) return;
+    if (!place.known && !draw_place(vcache, vlist_slot, nvlist, n)) return;
+    place.known = 0;
+    const float msx = place.msx, msy = place.msy, ucy = place.ucy, udy = place.udy, udx = place.udx, uclip = place.uclip, near_k = place.near_k, near_w = place.near_w;
+    const GLintptr spot = spot_off; spot_off = -1;   /* (>= 0: the vertices are there already) */
     for (int attempt = 0; attempt < 2; attempt++) {
         if (ensure_pass()) return;
         GLuint tex[3]; int flush = 0;
@@ -2832,6 +2901,9 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         }
         /* the fragment shader's uniforms: registers 0x040-0x1DF and the decoded light parameters (pica_vk.c) */
         static uint8_t fsu[UBO_BYTES], last_fsu[UBO_BYTES]; static GLintptr last_fs_off = -1; static unsigned last_fs_gen;
+        static uint32_t fs_regs[416]; static int fs_known, fs_new;   /* (all of it comes from the registers, and the player's Bloom) */
+        if (!fs_known || memcmp(fs_regs, &pica_regs[0x040], sizeof fs_regs) || rf_bloom() < .999f) {
+        fs_new = fs_known = 1; memcpy(fs_regs, &pica_regs[0x040], sizeof fs_regs);
         memcpy(fsu, &pica_regs[0x040], 104 * 16);
         float *lf = (float *)(fsu + 104 * 16);
         for (int l = 0; l < 8; l++) {
@@ -2844,18 +2916,19 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         }
         lf[96] = f24(R(0x04D)); lf[97] = f24(R(0x04E)); lf[98] = lf[99] = 0;
         bloom_scale(fsu);
+        draw_colors(fsu);
+        }
         if (lut_version != light_lut_version) {   /* the LUTs changed (shader: lut[6144 + i] is the fog's) */
             glBindBuffer(GL_TEXTURE_BUFFER, lut_buf);
-            glBufferSubData(GL_TEXTURE_BUFFER, 0, sizeof light_lut, light_lut);
-            glBufferSubData(GL_TEXTURE_BUFFER, sizeof light_lut, sizeof fog_lut, fog_lut);
+            lut_decode();
             lut_version = light_lut_version;
         }
         /* the draw's data in one upload into dbuf, each part where its use wants it aligned: the fragment shader's uniforms
            (the last draw's when they are the same), the vertex shader's, the attributes (or the CPU-shaded vertices, at a
            multiple of their size: drawn with a base vertex), the indices */
-        const size_t vbytes = gpu ? 0 : (size_t)nvlist * sizeof(Vtx);
-        int fs_same = last_fs_off >= 0 && last_fs_gen == dgen && !memcmp(fsu, last_fsu, sizeof fsu);
-        const GLsizeiptr worst = (GLsizeiptr)(UBO_BYTES + VS_UBO_BYTES + asize + vbytes + (size_t)nidx * 4) + 3 * ubo_align + 256 + (GLsizeiptr)sizeof(Vtx) + 16;
+        const size_t vbytes = gpu || spot >= 0 ? 0 : (size_t)nvlist * sizeof(Vtx);
+        int fs_same = last_fs_off >= 0 && last_fs_gen == dgen && (!fs_new || !memcmp(fsu, last_fsu, sizeof fsu));   /* (fs_new: made again since the last one written) */
+        const GLsizeiptr worst = draw_worst(asize + vbytes, nidx);
         if (worst > dbuf_most()) { fprintf(stderr, "pica_gl: a draw's data does not fit, dropped\n"); return; }
         { const unsigned g = dgen; dbuf_room(worst); if (dgen != g) fs_same = 0; }
         GLintptr cur = dused, first = -1, off_fs = last_fs_off, off_vs = 0, off_attr = 0, off_vtx = 0;
@@ -2863,11 +2936,12 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         if (gpu) {
             off_vs = align_up(cur, ubo_align); if (first < 0) first = off_vs; cur = off_vs + VS_UBO_BYTES;
             off_attr = align_up(cur, 256); cur = off_attr + (GLintptr)(asize ? asize : 16);
-        } else { off_vtx = align_up(cur, (GLintptr)sizeof(Vtx)); if (first < 0) first = off_vtx; cur = off_vtx + (GLintptr)vbytes; }
+        } else if (spot >= 0) { off_vtx = spot - (GLintptr)(spot_idx ? spot_lo : 0) * (GLintptr)sizeof(Vtx); if (first < 0) first = cur; }   /* (the game's indices count from its first vertex) */
+        else { off_vtx = align_up(cur, (GLintptr)sizeof(Vtx)); if (first < 0) first = off_vtx; cur = off_vtx + (GLintptr)vbytes; }
         const GLintptr off_idx = align_up(cur, 4); cur = off_idx + (GLintptr)nidx * (dense ? 2 : 4);
         uint8_t *st = dmap ? dmap + first : scratch((size_t)(cur - first));
         if (!st) return;
-        if (!fs_same) { memcpy(st + (off_fs - first), fsu, sizeof fsu); memcpy(last_fsu, fsu, sizeof fsu); last_fs_off = off_fs; last_fs_gen = dgen; }
+        if (!fs_same) { memcpy(st + (off_fs - first), fsu, sizeof fsu); memcpy(last_fsu, fsu, sizeof fsu); last_fs_off = off_fs; last_fs_gen = dgen; fs_new = 0; }
         uint32_t *idx = (uint32_t *)(st + (off_idx - first));
         if (gpu) {
             ((uint32_t *)(vsu + 96 * 16))[11] = (uint32_t)(interp ? off_attr / 16 : off_attr / 4);   /* where this draw's attributes start: vec4s, or words */
@@ -2882,7 +2956,8 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
                took a quarter of this function's time on a Switch, 2026-12-22) */
             Vtx *vd = (Vtx *)(st + (off_vtx - first));
             const int moved = msx != 1 || msy != 1 || udy != 0 || udx != 0;
-            if (dense && !moved) memcpy(vd, vcache, (size_t)nvlist * sizeof(Vtx));
+            if (spot >= 0) ;   /* (shaded in place, or being shaded: pica_sw.c aq_shade) */
+            else if (dense && !moved) memcpy(vd, vcache, (size_t)nvlist * sizeof(Vtx));
             else for (uint32_t i = 0; i < nvlist; i++) {
                 Vtx v = vcache[dense ? i : vlist_slot[i]];
                 if (moved) {   /* (around ucy, then moved by udy and udx: pica_top_ui_scale) */
@@ -2893,9 +2968,20 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
             }
             if (dense) {
                 uint16_t *o = (uint16_t *)idx;
-                if (topo == 1) for (uint32_t i = 2; i < n; i++, o += 3) { const uint32_t odd = i & 1; o[0] = (uint16_t)slots[i - 2 + odd]; o[1] = (uint16_t)slots[i - 1 - odd]; o[2] = (uint16_t)slots[i]; }
-                else if (topo == 2) for (uint32_t i = 2; i < n; i++, o += 3) { o[0] = (uint16_t)slots[0]; o[1] = (uint16_t)slots[i - 1]; o[2] = (uint16_t)slots[i]; }
-                else for (uint32_t i = 0; i < nidx; i++) o[i] = (uint16_t)slots[i];
+                #define TRIANGLES(at) \
+                    if (topo == 1) for (uint32_t i = 2; i < n; i++, o += 3) { const uint32_t odd = i & 1; o[0] = (uint16_t)at(i - 2 + odd); o[1] = (uint16_t)at(i - 1 - odd); o[2] = (uint16_t)at(i); } \
+                    else if (topo == 2) for (uint32_t i = 2; i < n; i++, o += 3) { o[0] = (uint16_t)at(0); o[1] = (uint16_t)at(i - 1); o[2] = (uint16_t)at(i); } \
+                    else for (uint32_t i = 0; i < nidx; i++) o[i] = (uint16_t)at(i);
+                #define AT_SLOT(k) slots[k]
+                #define AT_GAME(k) spot_idx[k]
+                #define AT_SELF(k) (k)
+                if (spot >= 0 && spot_idx) { if (topo != 1 && topo != 2) memcpy(o, spot_idx, (size_t)nidx * 2); else { TRIANGLES(AT_GAME) } }
+                else if (spot >= 0 && spot_in_order) { TRIANGLES(AT_SELF) }
+                else { TRIANGLES(AT_SLOT) }
+                #undef TRIANGLES
+                #undef AT_SLOT
+                #undef AT_GAME
+                #undef AT_SELF
             } else for (uint32_t i = 0; i < nidx; i++) idx[i] = remap[slots[tri_idx[i]]];
         }
         if (!dmap) PROF(3, {
@@ -2933,6 +3019,10 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         d.blend = (uint8_t)((R(0x100) >> 8) & 1);
         d.sfac[0] = bfac(bl >> 16 & 15); d.dfac[0] = bfac(bl >> 20 & 15); d.eq[0] = beq(bl & 7);
         d.sfac[1] = bfac(bl >> 24 & 15); d.dfac[1] = bfac(bl >> 28 & 15); d.eq[1] = beq(bl >> 8 & 7);
+        {   /* the game leaves blending on with "the new color, nothing of the old": drawn without it, the GPU need not read the target */
+            static int always = -1; if (always < 0) always = getenv("PWR_GL_BLEND_ALWAYS") != NULL;
+            if (!always && d.blend && (bl >> 16 & 0xffff) == 0x0101 && !(bl & 7) && !(bl >> 8 & 7)) d.blend = 0;
+        }
         d.bc[0] = (kc & 255) / 255.f; d.bc[1] = (kc >> 8 & 255) / 255.f; d.bc[2] = (kc >> 16 & 255) / 255.f; d.bc[3] = (kc >> 24) / 255.f;
         d.cmask = (uint8_t)(color_on ? (om >> 8) & 15 : 0);
         /* PICA writes depth with the test off (the game's depth-clearing quads); OpenGL only with it on: ALWAYS then */
@@ -2947,7 +3037,11 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         if (cur_d && (d.dt || d.dw || d.ste)) surf_sync(cur_d);
         if (gmap_level() > 1) {
             static uint64_t keys[256]; static int nkeys; int k = 0; while (k < nkeys && keys[k] != fspec) k++;
-            if (k == nkeys && nkeys < 256) keys[nkeys++] = fspec;
+            if (k == nkeys && nkeys < 256) {
+                keys[nkeys++] = fspec;
+                char w[NSC * 9 + 1]; for (int q = 0; q < NSC; q++) snprintf(w + 9 * q, 10, " %08x", sc[q]);
+                fprintf(stderr, "gpu map: fs%d nd %d sc%s\n", k, nd, w);
+            }
             GPU_MARK(gmap_name("[%x+%x %dx%d fs%d%s%s%s%s%s]", cur_c->addr >> 12 & 0xfff, cur_d ? cur_d->addr >> 12 & 0xfff : 0, d.sc[2], d.sc[3], k, d.blend ? " blend" : "", d.dt ? " test" : "", d.dw ? " write" : "", nd ? "" : " fragdepth", d.cmask ? "" : " nocolor"));
         }
         PROF(4, apply(&d);

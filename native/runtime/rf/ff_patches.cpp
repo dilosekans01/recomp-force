@@ -1,5 +1,8 @@
 // Federation Force: fixes to the game's own behavior, hooked into its code once it is loaded (ff_module_loaded).
 // (A hook runs when the dispatcher enters that address: a call the recompiled code makes directly never reaches it.)
+#ifdef __aarch64__
+#include <arm_neon.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -282,7 +285,12 @@ void AimSpeeds() {
 // stays. In the game's strings in memory (UTF-16, loaded with the language's text): the heap scanned a slice a frame,
 // again and again (2 MB a frame: the 64 MB heap every ~half minute), each string shortened in place.
 constexpr std::uint16_t kPad = 0x02A4, kCStick = 0x05D0;
-constexpr u32 kHeapLo = 0x14000000u, kHeapHi = 0x18000000u, kSlice = 2u << 20;
+constexpr u32 kHeapLo = 0x14000000u, kHeapHi = 0x18000000u;
+#ifdef __SWITCH__
+constexpr u32 kSlice = 512u << 10;   // (the heap every 2 s: 2 MB a frame, a character at a time, was 20% of a core, 2026-12-22)
+#else
+constexpr u32 kSlice = 2u << 20;
+#endif
 u32 scan_at = kHeapLo;
 unsigned patched;
 // at p: n characters from p+2*skip on moved down to p+2, the rest of the string after them, zeros after its end
@@ -342,6 +350,16 @@ void Sticks() {
     end = std::min(end, scan_at + kSlice);
     const auto c = [](u32 a) { return static_cast<std::uint16_t>(rd16(a)); };
     for (u32 a = scan_at; a + 8 <= end; a += 2) {
+#ifdef __aarch64__
+        // (eight characters at a time while none of them starts one of these)
+        while (!(a & 15) && a + 16 <= end) {
+            const uint16x8_t x = vld1q_u16(reinterpret_cast<const std::uint16_t*>(g_mem + a));
+            const uint16x8_t hit = vorrq_u16(vorrq_u16(vceqq_u16(x, vdupq_n_u16(kPad)), vceqq_u16(x, vdupq_n_u16('('))), vceqq_u16(x, vdupq_n_u16('{')));
+            if (vmaxvq_u16(hit)) break;
+            a += 16;
+        }
+        if (a + 8 > end) break;
+#endif
         if (c(a) == kPad && c(a + 2) == '(' && (c(a + 4) == 'R' || c(a + 4) == 'L') && c(a + 6) == ')') {   // ʤ(R) ʤ(L)
             wr16(a, c(a + 4) == 'R' ? kCStick : kPad); Shorten(a, 3); patched++;
         } else if (c(a) == '(' && (c(a + 2) == 'R' || c(a + 2) == 'L') && c(a + 4) == ')' && c(a + 6) == kPad) {   // (R)ʤ (L)ʤ
