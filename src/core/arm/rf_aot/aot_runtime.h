@@ -4,6 +4,10 @@
 
 // Runtime for the ahead-of-time recompiled Samus Returns code (tools/rf/recomp/generate.py).
 //
+// The generated code is compiled for the x86-64 baseline (SSE2 only), so it runs on older
+// CPUs without SSE4.2 or POPCNT. This comment changes the runtime hash, so older libraries
+// built for x86-64-v2 are marked outdated and the launcher has them rebuilt.
+//
 // Each generated function holds the code reachable from one guest entry point, with calls,
 // returns, indirect branches and system calls leaving it: the guest call stack stays in guest
 // memory and the dispatcher (arm_aot.cpp) is the only host frame between guest functions, so a

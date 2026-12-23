@@ -116,7 +116,7 @@ launcher (src/citra_qt/rf_recomp.cpp)
        check    title 00040000001BB200 and the SHA-256 of the decompressed .code
        extract  ctr.py
        analyze  analyze.py + generate.py; ticks.cpp compiled with the kit's compiler
-       compile  every shard with `zig c++` (-O1, x86-64-v2, no exceptions or RTTI), in parallel
+       compile  every shard with `zig c++` (-O1, x86-64 baseline, SSE2 only, no exceptions or RTTI), in parallel
        install  <user>/rf/recomp/rf_aot.dll | librf_aot.so + module.json
 game boot (src/core/arm/rf_aot/arm_aot.cpp, ARM_AOT::LoadModule)
   loads the library, checks rf_aot_module(): Module version, sizeof(Ctx) and the SHA-256 of

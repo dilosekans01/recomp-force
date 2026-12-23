@@ -154,11 +154,13 @@ class Compiler:
             os.environ['ZIG_GLOBAL_CACHE_DIR'] = str(self.cache / 'global')
             os.environ['ZIG_LOCAL_CACHE_DIR'] = str(self.cache / 'local')
             # A fixed target, not the build machine's CPU: the library also runs where the
-            # user folder is copied (the exe itself needs SSE4.2).
+            # user folder is copied. Keep the x86-64 baseline (SSE2 only): x86-64-v2 needs
+            # SSE4.2 and POPCNT, which older CPUs (for example AMD Llano) lack, and the
+            # generated code then stops with an illegal instruction (c000001d).
             self.target = ['-target', 'x86_64-windows-gnu' if WINDOWS else 'x86_64-linux-gnu.2.28',
-                           '-mcpu=x86_64_v2']
+                           '-mcpu=x86_64']
         else:
-            self.target = ['-march=x86-64-v2']
+            self.target = ['-march=x86-64']
         if LINUX_A64 and not self.android:
             # Any 64-bit ARM Linux system (ARMv8.0) with glibc 2.28 or newer, as recomp-force itself
             self.target = ['-target', 'aarch64-linux-gnu.2.28', '-mcpu=generic'] if self.zig else ['-march=armv8-a']
