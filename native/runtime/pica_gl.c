@@ -2794,6 +2794,23 @@ static int cache_file_lists_only(void) { return !(get_program_binary && program_
 /* ---------------- draws ---------------- */
 #define UBO_BYTES (173 * 16)      /* pica.frag's Draw: registers 0x040-0x1DF, 8 + 8 + 8 light vectors, misc, the decoded colors */
 #define VS_UBO_BYTES (126 * 16)   /* the vertex shaders' VsDraw: c[96], ib, iu, perm, omap[2], fa[12], fdef[12], xf */
+/* the lighting tables and the fog's (light_lut, fog_lut) as pica.frag's RG32F texels: an entry's value and its difference to
+   the next. Only the tables that changed go to the GPU. */
+static float lut_f[25 * 256][2];
+static int lut_decode(void) {   /* 1: a light's range among them (draw_colors) */
+    static uint32_t had[25][256]; static int first = 1; int range = first;
+    for (int t = 0; t < 25; t++) {
+        const uint32_t *src = t < 24 ? light_lut[t] : fog_lut; const size_t n = t < 24 ? 256 : 128;
+        if (!first && !memcmp(had[t], src, n * 4)) continue;
+        memcpy(had[t], src, n * 4); range |= t >= 16 && t < 24;
+        float (*f)[2] = &lut_f[t * 256];
+        if (t < 24) for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; const float d = (float)(e >> 12 & 0x7ff) / 2047.f; f[i][0] = (float)(e & 0xfff) / 4095.f; f[i][1] = e >> 23 & 1 ? -d : d; }
+        else for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; int d = (int)(e & 0x1fff); if (d >= 0x1000) d -= 0x2000; f[i][0] = (float)(e >> 13 & 0x7ff) / 2047.f; f[i][1] = (float)d / 2047.f; }
+        glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)t * 256 * 8, (GLsizeiptr)(n * 8), f);
+    }
+    first = 0;
+    return range;
+}
 /* pica.frag's decoded colors (DECODED), from the draw's registers as they go to it (fsu: bloom_scale's changes too) */
 static void draw_colors(uint8_t *fsu) {
     static const int tb[6] = { 0x0C0, 0x0C8, 0x0D0, 0x0D8, 0x0F0, 0x0F8 }, bd[3] = { 0x081, 0x091, 0x099 };
@@ -2806,24 +2823,15 @@ static void draw_colors(uint8_t *fsu) {
     for (int i = 0; i < 6; i++) COLOR(r[tb[i] + 3]);
     COLOR(r[0x0FD]); COLOR(r[0x0E1]);
     for (int i = 0; i < 3; i++) COLOR(r[bd[i]]);
+    /* what the shader leaves out for a light: its table's value past its range and before it, its highlights without a color */
+    o = (float *)(fsu + 104 * 16); const float *col = (const float *)(fsu + 129 * 16);
+    for (int l = 0; l < 8; l++) {
+        const float *q = col + 16 * l, (*t)[2] = &lut_f[(16 + l) * 256];
+        o[4 * l + 3] = q[0] != 0 || q[1] != 0 || q[2] != 0; o[32 + 4 * l + 3] = q[4] != 0 || q[5] != 0 || q[6] != 0;
+        o[64 + 4 * l + 2] = t[255][0] + t[255][1]; o[64 + 4 * l + 3] = t[0][0];
+    }
     #undef LIGHT
     #undef COLOR
-}
-/* the lighting tables and the fog's (light_lut, fog_lut) as pica.frag's RG32F texels: an entry's value and its difference to
-   the next. Only the tables that changed go to the GPU. */
-static float lut_f[25 * 256][2];
-static void lut_decode(void) {
-    static uint32_t had[25][256]; static int first = 1;
-    for (int t = 0; t < 25; t++) {
-        const uint32_t *src = t < 24 ? light_lut[t] : fog_lut; const size_t n = t < 24 ? 256 : 128;
-        if (!first && !memcmp(had[t], src, n * 4)) continue;
-        memcpy(had[t], src, n * 4);
-        float (*f)[2] = &lut_f[t * 256];
-        if (t < 24) for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; const float d = (float)(e >> 12 & 0x7ff) / 2047.f; f[i][0] = (float)(e & 0xfff) / 4095.f; f[i][1] = e >> 23 & 1 ? -d : d; }
-        else for (size_t i = 0; i < n; i++) { const uint32_t e = src[i]; int d = (int)(e & 0x1fff); if (d >= 0x1000) d -= 0x2000; f[i][0] = (float)(e >> 13 & 0x7ff) / 2047.f; f[i][1] = (float)d / 2047.f; }
-        glBufferSubData(GL_TEXTURE_BUFFER, (GLintptr)t * 256 * 8, (GLsizeiptr)(n * 8), f);
-    }
-    first = 0;
 }
 static const GLenum blend_factor[15] = { GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR,
     GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR,
@@ -3029,6 +3037,11 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         /* the fragment shader's uniforms: registers 0x040-0x1DF and the decoded light parameters (pica_vk.c) */
         static uint8_t fsu[UBO_BYTES], last_fsu[UBO_BYTES]; static GLintptr last_fs_off = -1; static unsigned last_fs_gen;
         static uint32_t fs_regs[416]; static int fs_known, fs_new;   /* (all of it comes from the registers, and the player's Bloom) */
+        if (lut_version != light_lut_version) {   /* the LUTs changed (shader: lut[6144 + i] is the fog's) */
+            glBindBuffer(GL_TEXTURE_BUFFER, lut_buf);
+            if (lut_decode()) fs_known = 0;
+            lut_version = light_lut_version;
+        }
         if (!fs_known || memcmp(fs_regs, &pica_regs[0x040], sizeof fs_regs) || rf_bloom() < .999f) {
         fs_new = fs_known = 1; memcpy(fs_regs, &pica_regs[0x040], sizeof fs_regs);
         memcpy(fsu, &pica_regs[0x040], 104 * 16);
@@ -3044,11 +3057,6 @@ static void pica_gl_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
         lf[96] = f24(R(0x04D)); lf[97] = f24(R(0x04E)); lf[98] = lf[99] = 0;
         bloom_scale(fsu);
         draw_colors(fsu);
-        }
-        if (lut_version != light_lut_version) {   /* the LUTs changed (shader: lut[6144 + i] is the fog's) */
-            glBindBuffer(GL_TEXTURE_BUFFER, lut_buf);
-            lut_decode();
-            lut_version = light_lut_version;
         }
         /* the draw's data in one upload into dbuf, each part where its use wants it aligned: the fragment shader's uniforms
            (the last draw's when they are the same), the vertex shader's, the attributes (or the CPU-shaded vertices, at a

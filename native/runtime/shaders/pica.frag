@@ -235,23 +235,43 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
         for (uint s = 0u; s < 7u; s++) have[s] = s != 2u && ((c1 >> dis_bit[s]) & 1u) == 0u && sampler_ok(cfg, s);
 #endif
         float dist_att = 1.0, spot_att = 1.0;
-        if (((c1 >> (24u + id)) & 1u) == 0u) {
 #ifdef DECODED
+        // Nothing is worked out that is then multiplied by zero (Federation Force lights with four to eight lamps, each of a
+        // range, most of a pixel's out of reach, and most without a first highlight: 24 table reads a pixel, most of a
+        // Switch's time in its largest draws, 2026-12-22). u.latt.zw: what a light's table gives past its far end and before
+        // its near one, u.lpos.w and u.lspot.w: whether its highlights have a color (pica_gl.c draw_colors)
+        if (((c1 >> (24u + id)) & 1u) == 0u) {
             float d = directional ? length(view + pos) : li2 * lin;
+            float sm = u.latt[id].y * d + u.latt[id].x;
+            if (sm >= 1.0) dist_att = u.latt[id].z;
+            else if (sm <= 0.0) dist_att = u.latt[id].w;
+            else { float fl = floor(sm * 256.0); dist_att = lut_lookup(16u + id, uint(fl), sm * 256.0 - fl); }
+        }
+        if (((c1 >> (8u + id)) & 1u) == 0u && dist_att != 0.0) spot_att = lut_value(2u, 8u + id, normal, nview, lv, half_v, tangent, id, two_sided);
+        if (dist_att * spot_att != 0.0 || (HAVE(3) && li + 1u == nlights)) {   // (Fresnel's alpha is the last light's, lit or not)
 #else
+        if (((c1 >> (24u + id)) & 1u) == 0u) {
             float d = length(view + pos);
-#endif
             float sm = clamp(u.latt[id].y * d + u.latt[id].x, 0.0, 1.0);
             float fl = min(floor(sm * 256.0), 255.0);
             dist_att = lut_lookup(16u + id, uint(fl), sm * 256.0 - fl);
         }
         if (((c1 >> (8u + id)) & 1u) == 0u) spot_att = lut_value(2u, 8u + id, normal, nview, lv, half_v, tangent, id, two_sided);
-        float d0 = 1.0, d1 = 1.0; vec3 refl;
+        {
+#endif
+        float d0 = 1.0, d1 = 1.0; vec3 refl = vec3(0.0);
+#ifdef DECODED
+        if (HAVE(0) && u.lpos[id].w != 0.0) d0 = lut_value(0u, 0u, normal, nview, lv, half_v, tangent, id, two_sided);
+        if (u.lspot[id].w != 0.0) {
+#else
         if (HAVE(0)) d0 = lut_value(0u, 0u, normal, nview, lv, half_v, tangent, id, two_sided);
+        {
+#endif
         refl.x = HAVE(6) ? lut_value(6u, 6u, normal, nview, lv, half_v, tangent, id, two_sided) : 1.0;
         refl.y = HAVE(5) ? lut_value(5u, 5u, normal, nview, lv, half_v, tangent, id, two_sided) : refl.x;
         refl.z = HAVE(4) ? lut_value(4u, 4u, normal, nview, lv, half_v, tangent, id, two_sided) : refl.x;
         if (HAVE(1)) d1 = lut_value(1u, 1u, normal, nview, lv, half_v, tangent, id, two_sided);
+        }
         if (HAVE(3)) {
             float fr = lut_value(3u, 3u, normal, nview, lv, half_v, tangent, id, two_sided);
             if (((c0 >> 2) & 1u) != 0u) dalpha = fr;
@@ -269,6 +289,7 @@ void fragment_light(vec4 tex[3], out vec4 prim, out vec4 sec) {
         float att = dist_att * spot_att;
         dsum += (LIGHT_COLOR(id, 2u) * ndl + LIGHT_COLOR(id, 3u)) * att;
         ssum += (spec0 + spec1) * clamp_h * att;
+        }
     }
     dsum += LIGHT_AMBIENT;
     prim = clamp(vec4(dsum, dalpha), 0.0, 1.0);

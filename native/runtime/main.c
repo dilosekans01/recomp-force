@@ -325,6 +325,7 @@ static double next_tick(double next, int fps) {
 /* the settings overlay: the frame rate while playing, Restart (RF_EXIT_RESTART: the launcher starts it again) and Quit */
 static volatile int g_fps = 60, g_exit = -1;
 static int fps_choice(int fps) { return fps >= 144 ? 144 : fps >= 120 ? 120 : fps >= 90 ? 90 : fps >= 60 ? 60 : 30; }
+int main_frame_rate(void) { return g_fps; }   /* (gsp.c frame_pace) */
 void main_set_frame_rate(int fps) {
     fps = fps_choice(fps);
     g_fps = set_frame_rate(fps);
