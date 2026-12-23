@@ -50,6 +50,7 @@ void pica_vk_gx_reads(uint32_t start, uint32_t end);           /* gsp.c: a GX op
 void pica_vk_scanout_invalidate(uint32_t start, uint32_t end);   /* gsp.c: a GX operation wrote these guest bytes */
 int  video_init(int scale);
 int  video_gl(void);                   /* presenting with OpenGL (video_gl.c): the PICA renderer is pica_gl.c's */
+int  video_d3d11(void);                /* presenting with Direct3D 11 (video_d3d11.c; RF_DX11 builds) */
 void video_explain(const char *log);   /* video_init failed: why, in a message box; `log` holds the details */
 void video_keep_crashed_log(const char *log);   /* before a process writes `log` (Android): one that the last start left
                                                    while opening the graphics is kept as <log>-crashed.log (video.c) */

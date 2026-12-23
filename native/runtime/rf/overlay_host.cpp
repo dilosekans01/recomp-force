@@ -287,13 +287,13 @@ void StopModsScan() {
     if (sc.thread.joinable()) sc.thread.join();
 }
 
-/// The graphics API in settings.ini ([native] renderer, as --renderer takes it): 0 auto, 1 vulkan, 2 opengl
+/// The graphics API in settings.ini ([native] renderer, as --renderer takes it): 0 auto, 1 vulkan, 2 opengl, 3 dx11
 int Renderer(const RfIni::File& file) {
     const std::string r = file.String("native", "renderer", "auto");
-    return r == "vulkan" ? 1 : r == "opengl" ? 2 : 0;
+    return r == "vulkan" ? 1 : r == "opengl" ? 2 : r == "dx11" ? 3 : 0;
 }
 const char* RendererName(int renderer) {
-    return renderer == 1 ? "vulkan" : renderer == 2 ? "opengl" : "auto";
+    return renderer == 1 ? "vulkan" : renderer == 2 ? "opengl" : renderer == 3 ? "dx11" : "auto";
 }
 
 /// What the overlay changed, applied, and kept for the launcher where it differs from what the launcher gave. In the
@@ -475,7 +475,7 @@ extern "C" void rf_overlay_start(int fullscreen, int resolution, int vsync, int 
     launched.texture_detail = launched.texture_detail_running = TextureDetail(RfIni::File(rf_settings_file()));
     // the launcher gives the game --renderer as settings.ini has it, and takes it for its own window
     launched.renderer = launched.renderer_running = Renderer(RfIni::File(rf_settings_file()));
-#ifdef RF_OPENGL
+#if defined(RF_OPENGL) || defined(RF_DX11)
     launched.renderer_option = true;
 #endif
     launched.max_resolution = 10;
@@ -528,6 +528,18 @@ extern "C" void rf_overlay_gl_init(void) {
 extern "C" void rf_overlay_gl_draw(uint32_t width, uint32_t height) {
     RF_GL_HOLD();
     O().DrawOpenGL(width, height);
+}
+#endif
+
+#ifdef RF_DX11
+extern "C" void rf_overlay_dx11_init(void* device, void* context) {
+    O().InitDX11(device, context);
+    launched.renderer_active = emulator.renderer_active = 3;
+    O().SetEmulatorSettings(emulator);
+}
+
+extern "C" void rf_overlay_dx11_draw(uint32_t width, uint32_t height) {
+    O().DrawDX11(width, height);
 }
 #endif
 

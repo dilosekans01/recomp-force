@@ -748,6 +748,277 @@ static void vb_check(const uint32_t *index, const uint32_t *slot, uint32_t n, co
 }
 #endif
 
+#ifdef __x86_64__
+/* Batched vertex shading on x86-64: four vertices at a time with SSE2 vector extensions. Same results as shade_vertex
+   to the bit: sums in the same order, no fused multiply-adds, 0 times anything 0. */
+#define VB 4
+#define XB 4
+typedef float xf __attribute__((vector_size(16)));
+typedef int32_t xi __attribute__((vector_size(16)));
+typedef struct {
+    uint8_t op, mask, rel, cond;
+    uint8_t s[3], dst;
+    uint8_t sel[3], neg, relsrc;
+    uint8_t nsrc;
+} XVOp;
+static XVOp xvop[4096]; static uint32_t xvop_version = UINT32_MAX; static uint8_t xvop_have[4096];
+typedef struct {
+    xf reg[32][4];    /* [register][component]: four vertices' component values */
+    xf out[16][4];
+    int a0x[XB], a0y[XB], aL;
+    uint32_t cx, cy;
+    uint32_t n, all;
+} XBatch;
+static inline xf xb_set1(float v) { return (xf){ v, v, v, v }; }
+static inline xf xb_pmul(xf a, xf b) {
+    return a * b + xb_set1(0.0f);
+}
+static inline xf xb_sel(xi m, xf t, xf f) { return (xf)(((xi)t & m) | ((xi)f & ~m)); }
+static inline xf xb_floor(xf a) { float v[XB]; memcpy(v, &a, sizeof v); for (int i = 0; i < XB; i++) v[i] = floorf(v[i]); xf r; memcpy(&r, v, sizeof r); return r; }
+static int xvop_decode(uint32_t pc) {
+    const uint32_t ins = prog[pc], op = ins >> 26;
+    XVOp v; memset(&v, 0, sizeof v);
+    uint32_t d;
+    if (op >= 0x30) {
+        const int madi = op < 0x38;
+        d = swz[ins & 0x1f]; v.op = 0x30; v.dst = (ins >> 24) & 0x1f; v.nsrc = 3; v.rel = (ins >> 22) & 3; v.relsrc = madi ? 2 : 1;
+        v.s[0] = (ins >> 17) & 0x1f; v.s[1] = madi ? (ins >> 12) & 0x1f : (ins >> 10) & 0x7f; v.s[2] = madi ? (ins >> 5) & 0x7f : (ins >> 5) & 0x1f;
+    } else {
+        const int inv = op >= 0x18 && op <= 0x1b;
+        d = swz[ins & 0x7f]; v.op = (uint8_t)(op == 0x2f ? 0x2e : op); v.dst = (ins >> 21) & 0x1f; v.rel = (ins >> 19) & 3; v.relsrc = inv ? 1 : 0;
+        v.s[0] = inv ? (ins >> 14) & 0x1f : (ins >> 12) & 0x7f; v.s[1] = inv ? (ins >> 7) & 0x7f : (ins >> 7) & 0x1f;
+        v.cond = (uint8_t)(((ins >> 24) & 7) << 3 | ((ins >> 21) & 7));
+        switch (op) {
+        case 0x0b: case 0x0e: case 0x0f: case 0x12: case 0x13: v.nsrc = 1; break;
+        case 0x00: case 0x01: case 0x02: case 0x03: case 0x18: case 0x08: case 0x09: case 0x0a: case 0x0c: case 0x0d: case 0x1a: case 0x1b: case 0x2e: case 0x2f: v.nsrc = 2; break;
+        default: __atomic_store_n(&xvop_have[pc], 2, __ATOMIC_RELEASE); return 0;
+        }
+    }
+    v.sel[0] = (d >> 5) & 0xff; v.sel[1] = (d >> 14) & 0xff; v.sel[2] = (d >> 23) & 0xff;
+    v.neg = (uint8_t)((d >> 4 & 1) | (d >> 13 & 1) << 1 | (d >> 22 & 1) << 2);
+    v.mask = d & 0xf;
+    if (v.s[v.relsrc] < 0x20) v.rel = 0;
+    xvop[pc] = v; __atomic_store_n(&xvop_have[pc], 1, __ATOMIC_RELEASE);
+    return 1;
+}
+static inline void xb_src(const XBatch *b, const XVOp *v, int k, xf o[4]) {
+    const uint32_t idx = v->s[k], sel = v->sel[k];
+    const int neg = (v->neg >> k) & 1;
+    if (idx < 0x20) {
+        for (int c = 0; c < 4; c++) {
+            const int sc = (sel >> (6 - 2 * c)) & 3;
+            xf t = b->reg[idx][sc];
+            o[c] = neg ? -t : t;
+        }
+        return;
+    }
+    if (k != v->relsrc || !v->rel || v->rel == 3) {
+        const int ci = (int)idx - 0x20 + (k == v->relsrc && v->rel == 3 ? b->aL : 0);
+        const V4 *p = ci >= 0 && ci < 96 ? &cf[ci] : NULL;
+        for (int c = 0; c < 4; c++) {
+            const int sc = (sel >> (6 - 2 * c)) & 3;
+            float val = p ? comp(*p, sc) : 1.0f;
+            if (neg) val = -val;
+            o[c] = xb_set1(val);
+        }
+        return;
+    }
+    const int *a = v->rel == 1 ? b->a0x : b->a0y;
+    for (int c = 0; c < 4; c++) {
+        const int sc = (sel >> (6 - 2 * c)) & 3;
+        float t[XB];
+        for (uint32_t i = 0; i < b->n; i++) {
+            const int ci = (int)idx - 0x20 + a[i];
+            const V4 *p = ci >= 0 && ci < 96 ? &cf[ci] : NULL;
+            float val = p ? comp(*p, sc) : 1.0f;
+            if (neg) val = -val;
+            t[i] = val;
+        }
+        for (uint32_t i = b->n; i < XB; i++) t[i] = 0.f;
+        memcpy(&o[c], t, sizeof t);
+    }
+}
+static int xb_cond(const XBatch *b, uint32_t ins, int *same) {
+    const uint32_t x = (ins >> 25 & 1) ? b->cx : ~b->cx, y = (ins >> 24 & 1) ? b->cy : ~b->cy, op = (ins >> 22) & 3;
+    const uint32_t r = (op == 0 ? x | y : op == 1 ? x & y : op == 2 ? x : y) & b->all;
+    if (r != 0 && r != b->all) *same = 0;
+    return r != 0;
+}
+#define XB_DIFFERS 9
+static int xb_run(XBatch *b, uint32_t pc, uint32_t end, int depth) {
+    if (depth > 8) return 1;
+    while (pc < end && pc < 4096) {
+        const uint32_t ins = prog[pc], op = ins >> 26;
+        if (op < 0x20 || op >= 0x2e) {
+            const uint8_t have = __atomic_load_n(&xvop_have[pc], __ATOMIC_ACQUIRE);
+            if (have != 1 && (have == 2 || !xvop_decode(pc))) return XB_DIFFERS;
+            const XVOp *v = &xvop[pc];
+            xf a[4], c[4], e[4], r[4];
+            xb_src(b, v, 0, a);
+            if (v->nsrc > 1) xb_src(b, v, 1, c);
+            switch (v->op) {
+            case 0x30:
+                xb_src(b, v, 2, e);
+                for (int k = 0; k < 4; k++) r[k] = xb_pmul(a[k], c[k]) + e[k];
+                break;
+            case 0x00: for (int k = 0; k < 4; k++) r[k] = a[k] + c[k]; break;
+            case 0x01: case 0x02: case 0x03: case 0x18: {
+                xf t = xb_pmul(a[0], c[0]) + xb_pmul(a[1], c[1]); t = t + xb_pmul(a[2], c[2]);
+                if (v->op == 0x02) t = t + xb_pmul(a[3], c[3]); else if (v->op != 0x01) t = t + c[3];
+                for (int k = 0; k < 4; k++) r[k] = t;
+                break; }
+            case 0x08: for (int k = 0; k < 4; k++) r[k] = xb_pmul(a[k], c[k]); break;
+            case 0x09: case 0x1a: { const xf one = xb_set1(1.0f), zero = xb_set1(0.0f); for (int k = 0; k < 4; k++) r[k] = xb_sel(a[k] >= c[k], one, zero); break; }
+            case 0x0a: case 0x1b: { const xf one = xb_set1(1.0f), zero = xb_set1(0.0f); for (int k = 0; k < 4; k++) r[k] = xb_sel(a[k] < c[k], one, zero); break; }
+            case 0x0b: for (int k = 0; k < 4; k++) r[k] = xb_floor(a[k]); break;
+            case 0x0c: for (int k = 0; k < 4; k++) r[k] = xb_sel(a[k] > c[k], a[k], c[k]); break;
+            case 0x0d: for (int k = 0; k < 4; k++) r[k] = xb_sel(a[k] < c[k], a[k], c[k]); break;
+            case 0x0e: case 0x0f: {
+                float av[XB], tv[XB]; memcpy(av, &a[0], sizeof av);
+                for (uint32_t i = 0; i < XB; i++) tv[i] = i < b->n ? (v->op == 0x0e ? 1.0f / av[i] : 1.0f / sqrtf(av[i])) : 0.f;
+                xf t; memcpy(&t, tv, sizeof t); for (int k = 0; k < 4; k++) r[k] = t;
+                break; }
+            case 0x12: {
+                float vx[XB], vy[XB]; memcpy(vx, &a[0], sizeof vx); memcpy(vy, &a[1], sizeof vy);
+                if (v->mask & 8) for (uint32_t i = 0; i < b->n; i++) b->a0x[i] = (int)vx[i];
+                if (v->mask & 4) for (uint32_t i = 0; i < b->n; i++) b->a0y[i] = (int)vy[i];
+                pc++; continue; }
+            case 0x13: for (int k = 0; k < 4; k++) r[k] = a[k]; break;
+            default: {
+                float ax[XB], ay[XB], bx[XB], by[XB];
+                memcpy(ax, &a[0], sizeof ax); memcpy(ay, &a[1], sizeof ay); memcpy(bx, &c[0], sizeof bx); memcpy(by, &c[1], sizeof by);
+                uint32_t x = 0, y = 0;
+                for (uint32_t i = 0; i < b->n; i++) { x |= (uint32_t)cmp_op(ax[i], bx[i], v->cond >> 3) << i; y |= (uint32_t)cmp_op(ay[i], by[i], v->cond & 7) << i; }
+                b->cx = x; b->cy = y; pc++; continue; }
+            }
+            xf *d = v->dst < 0x10 ? b->out[v->dst] : b->reg[v->dst];
+            for (int k = 0; k < 4; k++) if (v->mask & (8 >> k)) d[k] = r[k];
+            pc++; continue;
+        }
+        const uint32_t dst = (ins >> 10) & 0xfff, num = ins & 0xff;
+        int same = 1;
+        switch (op) {
+        case 0x21: pc++; break;
+        case 0x22: return 1;
+        case 0x20: return 2;
+        case 0x23: { const int c = xb_cond(b, ins, &same); if (!same) return XB_DIFFERS; if (c) return 2; pc++; break; }
+        case 0x24: case 0x25: case 0x26: {
+            const int take = op == 0x24 ? 1 : op == 0x25 ? xb_cond(b, ins, &same) : (int)((R(0x2B0) >> ((ins >> 22) & 15)) & 1);
+            if (!same) return XB_DIFFERS;
+            if (take) { const int r = xb_run(b, dst, dst + num, depth + 1); if (r == 1 || r == XB_DIFFERS) return r; }
+            pc++; break; }
+        case 0x27: case 0x28: {
+            const int c = op == 0x27 ? (int)((R(0x2B0) >> ((ins >> 22) & 15)) & 1) : xb_cond(b, ins, &same);
+            if (!same) return XB_DIFFERS;
+            const int r = c ? xb_run(b, pc + 1, dst, depth + 1) : xb_run(b, dst, dst + num, depth + 1);
+            if (r) return r;
+            pc = dst + num; break; }
+        case 0x29: {
+            const uint32_t iu = R(0x2B1 + ((ins >> 22) & 3));
+            const int count = (int)(iu & 0xff), step = (int8_t)(iu >> 16);
+            b->aL = (int)((iu >> 8) & 0xff);
+            for (int i = 0; i <= count; i++) {
+                const int r = xb_run(b, pc + 1, dst + 1, depth + 1);
+                if (r == 1 || r == XB_DIFFERS) return r;
+                if (r == 2) break;
+                b->aL += step;
+            }
+            pc = dst + 1; break; }
+        case 0x2c: { const int c = xb_cond(b, ins, &same); if (!same) return XB_DIFFERS; if (c) pc = dst; else pc++; break; }
+        case 0x2d: if ((int)((R(0x2B0) >> ((ins >> 22) & 15)) & 1) != (int)(num & 1)) pc = dst; else pc++; break;
+        default: pc++; break;
+        }
+    }
+    return 0;
+}
+static struct { int on, nop, nattr; FetchOp op[48]; V4 def[16]; uint8_t in[16]; int16_t sem[24]; } vbd;
+static void vb_draw(void) {
+    vbd.on = 0;
+    if (getenv_sample()) return;
+    if (xvop_version != pica_vs_version) { memset(xvop_have, 0, sizeof xvop_have); xvop_version = pica_vs_version; }
+    vbd.nattr = imm_active ? (int)(R(0x242) & 0xf) + 1 : pica_num_attrs();
+    if (vbd.nattr > 16) return;
+    if (imm_active && vbd.nattr > 12) vbd.nattr = 12;
+    vbd.nop = imm_active ? -1 : pica_fetch_ops(vbd.op, vbd.def);
+    const uint64_t perm = (uint64_t)R(0x2BB) | (uint64_t)R(0x2BC) << 32;
+    for (int a = 0; a < vbd.nattr; a++) vbd.in[a] = (perm >> (4 * a)) & 15;
+    for (int i = 0; i < 24; i++) vbd.sem[i] = -1;
+    vbd.sem[3] = vbd.sem[11] = -2;
+    const int nout = (int)(R(0x04F) & 7);
+    for (int i = 0, o = 0; i < 16 && o < nout; i++) {
+        if (!((R(0x2BD) >> i) & 1)) continue;
+        const uint32_t m = R(0x050 + o);
+        for (int c = 0; c < 4; c++) { const uint32_t se = (m >> (8 * c)) & 0x1f; if (se < 24) vbd.sem[se] = (int16_t)(4 * i + c); }
+        o++;
+    }
+    vbd.on = 1;
+}
+static Vtx shade_vertex(uint32_t index);
+static void shade_batch(const uint32_t *index, const uint32_t *slot, uint32_t n, Vtx *to) {
+    static __thread XBatch b;
+    b.n = n; b.all = (1u << n) - 1;
+    memset(b.reg, 0, sizeof b.reg); memset(b.out, 0, sizeof b.out);
+    memset(b.a0x, 0, sizeof b.a0x); memset(b.a0y, 0, sizeof b.a0y); b.aL = 0; b.cx = b.cy = 0;
+    if (vbd.nop < 0) {
+        for (uint32_t i = 0; i < n; i++) for (int a = 0; a < vbd.nattr; a++) for (int c = 0; c < 4; c++)
+            b.reg[vbd.in[a]][c][i] = comp(imm_v[index[i]][a], c);
+    } else {
+        V4 at[16][XB];
+        memset(at, 0, sizeof at);
+        for (int a = 0; a < vbd.nattr; a++) for (uint32_t i = 0; i < n; i++) at[a][i] = vbd.def[a];
+        for (int o = 0; o < vbd.nop; o++) {
+            const FetchOp *f = &vbd.op[o]; V4 *d = at[f->dst];
+            for (uint32_t i = 0; i < n; i++) {
+                const uint8_t *p = g_mem + f->addr + index[i] * f->stride;
+                float v[4] = { 0, 0, 0, 1 };
+                switch (f->type) {
+                case 0: for (int k = 0; k < f->n; k++) v[k] = (float)(int8_t)p[k]; break;
+                case 1: for (int k = 0; k < f->n; k++) v[k] = (float)p[k]; break;
+                case 2: for (int k = 0; k < f->n; k++) { int16_t s; memcpy(&s, p + 2 * k, 2); v[k] = (float)s; } break;
+                default: memcpy(v, p, (size_t)f->n * 4); break;
+                }
+                memcpy(&d[i], v, sizeof v);
+            }
+        }
+        for (int a = 0; a < vbd.nattr; a++) for (uint32_t i = 0; i < n; i++) for (int c = 0; c < 4; c++)
+            b.reg[vbd.in[a]][c][i] = comp(at[a][i], c);
+    }
+    if (xb_run(&b, R(0x2BA) & 0xffff, 4096, 0) == XB_DIFFERS) {
+        for (uint32_t i = 0; i < n; i++) to[slot[i]] = shade_vertex(index[i]);
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        float sem[24];
+        for (int k = 0; k < 24; k++) {
+            const int s = vbd.sem[k];
+            if (s >= 0) { float t = b.out[s >> 2][s & 3][i]; sem[k] = t; } else sem[k] = s == -1 ? 0.f : 1.f;
+        }
+        Vtx v;
+        v.pos = (V4){ sem[0], sem[1], sem[2], sem[3] };
+        v.col = (V4){ fminf(fabsf(sem[8]), 1), fminf(fabsf(sem[9]), 1), fminf(fabsf(sem[10]), 1), fminf(fabsf(sem[11]), 1) };
+        v.uv[0][0] = sem[12]; v.uv[0][1] = sem[13]; v.uv[1][0] = sem[14]; v.uv[1][1] = sem[15];
+        v.uv[2][0] = sem[22]; v.uv[2][1] = sem[23]; v.tw = sem[16];
+        v.quat = (V4){ sem[4], sem[5], sem[6], sem[7] };
+        v.view[0] = sem[18]; v.view[1] = sem[19]; v.view[2] = sem[20];
+        to[slot[i]] = v;
+    }
+}
+static void vb_check(const uint32_t *index, const uint32_t *slot, uint32_t n, const Vtx *got) {
+    static atomic_uint checked, wrong, told;
+    for (uint32_t i = 0; i < n; i++) {
+        const Vtx want = shade_vertex(index[i]);
+        const unsigned c = atomic_fetch_add(&checked, 1) + 1;
+        if (memcmp(&want, &got[slot[i]], sizeof want)) {
+            atomic_fetch_add(&wrong, 1);
+            if (atomic_fetch_add(&told, 1) < 8) {
+                const uint32_t *a = (const uint32_t *)&want, *b = (const uint32_t *)&got[slot[i]]; int k = 0; while (a[k] == b[k]) k++;
+                fprintf(stderr, "vscheck: program %03x vertex %u: word %d is %08x, not %08x\n", R(0x2BA) & 0xffff, index[i], k, b[k], a[k]);
+            }
+        }
+    }
+}
+#endif
+
 /* a Vtx from the output map's 24 semantic slots (semantic number -> component) */
 static Vtx vtx_from_sem(const float sem[24]) {
     Vtx v;
@@ -1411,45 +1682,58 @@ static void triangle(const Vtx *a, const Vtx *b, const Vtx *c) {
 /* ---------------- worker pool ----------------
  * pica_sw_draw splits a draw's vertex shading and rasterization over workers. Rasterization is split by 8-row
  * bands, so every pixel is written by one worker in triangle order (depth test and blending stay ordered).
- * PWR_GPU_THREADS sets the worker count (default 4, counting the GX thread; no more than the processor has). */
+ * PWR_GPU_THREADS sets the worker count (default 8, counting the GX thread; no more than the processor has). */
 typedef void (*JobFn)(int id, int n);
 int k_cpu_threads(void);
 static int pool_n;
 static JobFn pool_job;
-static unsigned pool_gen, pool_left;
+static unsigned pool_gen, pool_left, pool_sleepers;
 static pthread_mutex_t PM = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t pool_start = PTHREAD_COND_INITIALIZER, pool_done = PTHREAD_COND_INITIALIZER;
-
+static pthread_cond_t pool_start = PTHREAD_COND_INITIALIZER;
+static inline void pool_pause(void) {
+#if defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause");
+#elif defined(__aarch64__)
+    __asm__ __volatile__("yield");
+#else
+    sched_yield();
+#endif
+}
 static void *pool_worker(void *arg) {
-    int id = (int)(intptr_t)arg; unsigned seen = 0;
+    const int id = (int)(intptr_t)arg; unsigned seen = 0;
     k_game_thread();   /* (the GX thread waits for its jobs: pool_run) */
     for (;;) {
-        pthread_mutex_lock(&PM);
-        while (pool_gen == seen) pthread_cond_wait(&pool_start, &PM);
-        seen = pool_gen; JobFn job = pool_job;
-        pthread_mutex_unlock(&PM);
+        unsigned g; int spins = 0;
+        while ((g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE)) == seen) {
+            if (++spins <= 40000) { pool_pause(); continue; }
+            pthread_mutex_lock(&PM);
+            __atomic_add_fetch(&pool_sleepers, 1, __ATOMIC_ACQ_REL);
+            while ((g = __atomic_load_n(&pool_gen, __ATOMIC_ACQUIRE)) == seen) pthread_cond_wait(&pool_start, &PM);
+            __atomic_sub_fetch(&pool_sleepers, 1, __ATOMIC_ACQ_REL);
+            pthread_mutex_unlock(&PM);
+            spins = 0;
+        }
+        seen = g; JobFn job = pool_job;
         job(id, pool_n);
-        pthread_mutex_lock(&PM);
-        if (--pool_left == 0) pthread_cond_signal(&pool_done);
-        pthread_mutex_unlock(&PM);
+        __atomic_sub_fetch(&pool_left, 1, __ATOMIC_ACQ_REL);
     }
     return NULL;
 }
 static void pool_run(JobFn job) {
     if (!pool_n) {
-        const char *e = getenv("PWR_GPU_THREADS"); pool_n = e ? atoi(e) : k_cpu_threads() < 4 ? k_cpu_threads() : 4;
+        const char *e = getenv("PWR_GPU_THREADS"); pool_n = e ? atoi(e) : k_cpu_threads() < 8 ? k_cpu_threads() : 8;
         if (pool_n < 1) pool_n = 1; if (pool_n > 32) pool_n = 32;
         for (int i = 1; i < pool_n; i++) { pthread_t t; pthread_create(&t, NULL, pool_worker, (void *)(intptr_t)i); pthread_detach(t); }
     }
     if (pool_n == 1) { job(0, 1); return; }
-    pthread_mutex_lock(&PM);
-    pool_job = job; pool_left = (unsigned)pool_n - 1; pool_gen++;
-    pthread_cond_broadcast(&pool_start);
-    pthread_mutex_unlock(&PM);
+    pool_job = job;
+    __atomic_store_n(&pool_left, (unsigned)pool_n - 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&pool_gen, 1, __ATOMIC_ACQ_REL);
+    if (__atomic_load_n(&pool_sleepers, __ATOMIC_ACQUIRE)) {
+        pthread_mutex_lock(&PM); pthread_cond_broadcast(&pool_start); pthread_mutex_unlock(&PM);
+    }
     job(0, pool_n);
-    pthread_mutex_lock(&PM);
-    while (pool_left) pthread_cond_wait(&pool_done, &PM);
-    pthread_mutex_unlock(&PM);
+    while (__atomic_load_n(&pool_left, __ATOMIC_ACQUIRE) != 0) pool_pause();
 }
 
 /* ---------------- geometry shader ----------------
@@ -1679,7 +1963,7 @@ static uint32_t vlist_index[65536], vlist_slot[65536], nvlist;   /* what to shad
 static uint32_t vstamp[65536], draw_stamp;
 
 static void job_shade(int id, int n) {
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
     if (vbd.on) {   /* a run of the vertices each, in batches */
         static int check = -1; if (check < 0) check = getenv("PWR_VS_CHECK") != NULL;
         const uint32_t per = (nvlist / (uint32_t)n + VB - 1) / VB * VB, lo = (uint32_t)id * per, hi = id == n - 1 || lo + per > nvlist ? nvlist : lo + per;
@@ -2139,10 +2423,10 @@ void pica_sw_draw(int indexed) {
         static int once; if (!once && getenv("PWR_VK_TRACE")) { once = 1; fprintf(stderr, "sw: geometry-shader draw left out: 0x229=%08x mode=%u topo=%u n=%u\n", R(0x229), R(0x252) & 0xff, topo, n); }
     }
     if (pica_vk_enabled() && pica_vk_gpu_vs() && pica_vk_vs_ready() && !pica_top_ui() && !pica_force_cpu_shade) { draw_debug(n, topo, idx, 0); pica_vk_draw(NULL, vlist_index, vlist_slot, nvlist, idx, n, topo); return; }
-#ifdef __aarch64__
+#if defined(__aarch64__) || defined(__x86_64__)
     vb_draw();
 #endif
-    if (nvlist < 128) job_shade(0, 1); else pool_run(job_shade);   /* waking the pool costs more than a small draw */
+    if (nvlist < 16) job_shade(0, 1); else pool_run(job_shade);
     if (pica_force_cpu_shade) {
         const float vw = f24(R(0x041)), vh = f24(R(0x043));
         int vx = (int)(R(0x068) & 0x3ff), vy = (int)(R(0x068) >> 16 & 0x3ff);

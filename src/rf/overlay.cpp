@@ -20,6 +20,9 @@
 #ifdef RF_OPENGL
 #include <backends/imgui_impl_opengl3.h>
 #endif
+#ifdef RF_DX11
+#include <backends/imgui_impl_dx11.h>
+#endif
 #include "common/logging/log.h"
 #include "rf/button_glyphs.h"
 #include "rf/cheats.h"
@@ -980,6 +983,19 @@ void Overlay::InitOpenGL() {
 #endif
 }
 
+void Overlay::InitDX11(void* device, void* native_context) {
+#ifdef RF_DX11
+    ImGui::SetCurrentContext(context);
+    if (!ImGui_ImplDX11_Init(static_cast<ID3D11Device*>(device), static_cast<ID3D11DeviceContext*>(native_context))) {
+        LOG_ERROR(Frontend, "Settings overlay: Direct3D 11 initialization failed");
+        return;
+    }
+    dx11 = true;
+    backend_ready = true;
+    previous_time = Now();
+#endif
+}
+
 void Overlay::Shutdown() {
     if (!backend_ready) {
         return;
@@ -989,6 +1005,13 @@ void Overlay::Shutdown() {
     if (opengl) {
         ImGui_ImplOpenGL3_Shutdown();
         opengl = backend_ready = false;
+        return;
+    }
+#endif
+#ifdef RF_DX11
+    if (dx11) {
+        ImGui_ImplDX11_Shutdown();
+        dx11 = backend_ready = false;
         return;
     }
 #endif
@@ -1031,7 +1054,7 @@ static void DrawShaderBuild(float scale, float width, float height) {
 }
 
 void Overlay::Draw(VkCommandBuffer command, std::uint32_t width, std::uint32_t height) {
-    if (!backend_ready || opengl) {
+    if (!backend_ready || opengl || dx11) {
         return;
     }
     BuildFrame(width, height, ImGui_ImplVulkan_NewFrame);
@@ -1045,6 +1068,19 @@ void Overlay::DrawOpenGL(std::uint32_t width, std::uint32_t height) {
     }
     BuildFrame(width, height, ImGui_ImplOpenGL3_NewFrame);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+#else
+    (void)width;
+    (void)height;
+#endif
+}
+
+void Overlay::DrawDX11(std::uint32_t width, std::uint32_t height) {
+#ifdef RF_DX11
+    if (!backend_ready || !dx11) {
+        return;
+    }
+    BuildFrame(width, height, ImGui_ImplDX11_NewFrame);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
 #else
     (void)width;
     (void)height;
@@ -2094,12 +2130,6 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     Act(OverlayAction::Kind::Restart);
                     SetVisible(false);
                 }
-                if (!l.discord.empty()) {   // the project's Discord server, as in the launcher
-                    if (ImGui::Button("Join the recomp-force Discord", button)) {
-                        Act(OverlayAction::Kind::LauncherDiscord);
-                    }
-                    Note("Opens the invite in your browser. Bug reports go on GitHub Issues, from the REPORT tab.");
-                }
             }
             if (ImGui::Button("Quit", button)) {
                 Act(OverlayAction::Kind::Quit);
@@ -2375,7 +2405,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 }
             }
             if (e.stereo_option) {   // recomp-force: stereoscopic 3D (#17), the presenter's (video.c) with Vulkan only
-                const bool vulkan = e.renderer_active != 2;
+                const bool vulkan = e.renderer_active != 2 && e.renderer_active != 3;
                 row("Stereoscopic 3D");
                 ImGui::BeginDisabled(!vulkan);
                 if (ImGui::Combo("##stereo", &p.stereo, StereoNames.data(), static_cast<int>(StereoNames.size()))) {
@@ -2523,7 +2553,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 }
                 if (e.renderer_option) {
                     row("Graphics API");
+#ifdef RF_DX11
+                    static constexpr std::array<const char*, 4> apis{"Automatic", "Vulkan", "OpenGL", "Direct3D 11"};
+#else
                     static constexpr std::array<const char*, 3> apis{"Automatic", "Vulkan", "OpenGL"};
+#endif
                     if (ImGui::Combo("##renderer", &e.renderer, apis.data(), static_cast<int>(apis.size()))) {
                         emulator_changed = true;
                     }
@@ -2538,6 +2572,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                         Note(e.renderer_active == 2
                                  ? "In use: OpenGL, for graphics without Vulkan 1.3 (no HDR with it). Automatic uses "
                                    "Vulkan where it can."
+                                 : e.renderer_active == 3
+                                 ? "In use: Direct3D 11 (no HDR or stereoscopic 3D with it). Automatic uses Vulkan "
+                                   "where it can."
                                  : "Automatic uses Vulkan where the graphics have Vulkan 1.3, else OpenGL 3.3 (no HDR "
                                    "with it).");
                     }
@@ -3003,7 +3040,7 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
              "The button opens the bug report form in your browser. The logs are in the user folder's logs folder "
              "(Android/data/io.github.gminustwo.recompforce/files/user/logs): attach the one from that session.");
 #elif defined(__SWITCH__)
-        Note("Bug reports go on Recomp Force's GitHub Issues (github.com/gminustwo/recomp-force/issues), with the log of the "
+        Note("Bug reports go on Recomp Force's GitHub Issues (github.com/dilosekans01/recomp-force/issues), with the log of the "
              "play session where the problem happened: switch/recomp-force/user/logs on the SD card, each named by its date and time.");
 #endif
 #ifdef __SWITCH__   // (no browser to open the form in)

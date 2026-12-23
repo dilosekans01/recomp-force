@@ -777,6 +777,34 @@ void BlastBallOwnedHook(CPU* c) {   // (obj, id): Blast Ball's
 
 // PWR_FF_TIME_TRACE=1 (a test): each call of the game's "a text shows this time" (0x333ADC: text, flags, seconds in
 // s0), its caller and the seconds, once per caller and second
+// The cutscene and area color layers. At 60 FPS the frame's time was more than the 0.01 s fade-in of an effect entry
+// created each frame (the first mission's cutscene trooper visor is one: a blue layer over its glass), so the fade was
+// complete at once. At 144 FPS the frame's 6.9 ms is less than 0.01 s, so the fade stops partway and the visor is pale
+// (white-blue). The entries are visual only and their update (0x5D08E8) is made for 60 Hz steps: its frame time is kept
+// at 1/60 s or more. It runs for every color layer (the three-layer scene effects at 0x47D7EC and the single layer
+// 0x5D1480). The recompiled function at 0x5D08E8 is turned off and its first instruction branches to a small stub
+// with the clamp (in an unused zero gap of the game's code).
+constexpr u32 kColorFxListUpdate = 0x5D08E8, kColorFxCave = 0x7A751C;
+void ColorFxListUpdateFix() {
+    static constexpr u32 kStub[] = {
+        0xE92D4070u, 0xE1A06000u, 0xE3A04000u, 0xED2D8B02u,   // push {r4-r6,lr}; mov r6,r0; mov r4,#0; vpush {d8}
+        0xE59F0018u, 0xEE000A90u, 0xEEB40A60u, 0xEEF1FA10u,   // ldr r0,[pc,#0x18]; vmov s1,r0; vcmp.f32 s0,s1; vmrs
+        0xBEB00A60u, 0xEEB08A40u, 0xE5965400u, 0xEAF8A4ECu,   // vmovlt.f32 s0,s1; vmov.f32 s16,s0; ldr r5,[r6,#0x400]; b 0x5D0900
+        0x3C888889u,                                            // 1/60 s
+    };
+    bool fits = rd32(kColorFxListUpdate) == 0xE92D4070u;
+    for (u32 i = 0; fits && i < sizeof kStub / sizeof kStub[0]; i++) fits = rd32(kColorFxCave + 4 * i) == 0;
+    if (!fits) {
+        std::fprintf(stderr, "patches: color effects: not this game's code, left as it is\n");
+        return;
+    }
+    u32 words[1 + sizeof kStub / sizeof kStub[0]];
+    words[0] = kColorFxListUpdate;
+    for (u32 i = 0; i < sizeof kStub / sizeof kStub[0]; i++) { wr32(kColorFxCave + 4 * i, kStub[i]); words[1 + i] = kColorFxCave + 4 * i; }
+    wr32(kColorFxListUpdate, 0xEA075B0Bu);   // b 0x7A751C
+    rt_code_patchable(words, 1 + sizeof kStub / sizeof kStub[0]);
+}
+
 void TimeTextHook(CPU* c) {
     float v; std::memcpy(&v, &c->s[0], 4);
     static u32 last_lr; static int last_s = -1;
@@ -798,4 +826,5 @@ extern "C" void ff_patches_module_loaded(void) {
         std::fprintf(stderr, "patches: no room for the file select's hooks\n");
     if (!rt_add_call_hook(kPresetFocus, PresetFocusHook) || !rt_add_call_hook(kPresetFocusVirtual, PresetFocusVirtualHook))
         std::fprintf(stderr, "patches: no room for Set Preset's hooks\n");
+    ColorFxListUpdateFix();
 }

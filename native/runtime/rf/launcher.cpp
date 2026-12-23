@@ -2289,7 +2289,7 @@ void OpenPage(const std::string& url) {
 // build, the game, the PC, the display and the controllers. Requests go through curl, as the updates do (the Android
 // app's through RfActivity), each logged to user/rf/report.log by its address and status only. Without a client ID
 // or curl, the tab opens the repository's form in the browser and the logs folder instead.
-constexpr const char* ReportRepo = RF_UPDATE_REPO;   // (the releases' repository takes the reports)
+constexpr const char* ReportRepo = "dilosekans01/recomp-force";   // (the fork's repository takes the reports)
 fs::path ReportFolder() { return S.user / "rf" / "report"; }
 fs::path LogsFolder() { return S.user / "logs"; }
 
@@ -2941,7 +2941,7 @@ bool StartGame() {
     if (!vsync) args.push_back("--vsync=off");
     {   // the graphics API: auto (Vulkan with 1.3, else OpenGL), vulkan or opengl (video.c)
         const std::string renderer = file.String("native", "renderer", "auto");
-        if (renderer == "vulkan" || renderer == "opengl") args.push_back("--renderer=" + renderer);
+        if (renderer == "vulkan" || renderer == "opengl" || renderer == "dx11") args.push_back("--renderer=" + renderer);
     }
 #ifdef __ANDROID__
     {   // a GPU driver the player installed (the GPU driver section)
@@ -3396,7 +3396,7 @@ int Launcher() {
     video_option("layout", "single");
     video_option("renderer", file.String("native", "renderer", "auto").c_str());   // the launcher's window too
     if (video_init(3)) {
-        std::fprintf(stderr, "launcher: no window (Vulkan or OpenGL 3.3 is needed)\n");
+        std::fprintf(stderr, "launcher: no window (Vulkan, Direct3D 11 or OpenGL 3.3 is needed)\n");
         video_explain(Utf8(S.user / "launcher.log").c_str());
         return 1;
     }

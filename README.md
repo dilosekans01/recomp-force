@@ -8,7 +8,7 @@
 > [!IMPORTANT]
 > **Bug reports:**
 >
-> Use the **Bug report** form on [Issues](https://github.com/gminustwo/recomp-force/issues/new/choose) and attach the
+> Use the **Bug report** form on [Issues](https://github.com/dilosekans01/recomp-force/issues/new/choose) and attach the
 > log of the play session where the problem happened. Each play session writes its own, in `user/logs/`, named by the
 > date and time it started (the newest 10 are kept). [Reporting a problem](#reporting-a-problem) says where to find it
 > on each platform.
@@ -23,7 +23,7 @@ Silicon) and Linux, including the Steam Deck. The game's ARM code is recompiled 
 emulator runs it. Downloads are on the [releases page](https://github.com/gminustwo/recomp-force/releases).
 
 Chat and news: the project's Discord server, https://discord.gg/TKyzP4zdD3 (also **Join the recomp-force Discord** in the
-launcher; bug reports go on [Issues](https://github.com/gminustwo/recomp-force/issues), feature requests on
+launcher; bug reports go on [Issues](https://github.com/dilosekans01/recomp-force/issues), feature requests on
 [Discussions](https://github.com/gminustwo/recomp-force/discussions/categories/feature-requests)).
 To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 
@@ -34,6 +34,8 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
   score, the radar map - sits at the view's edges. The HUD tab moves and sizes each piece
 - **Widescreen and ultrawide** (16:9, 21:9, 32:9): the game draws and culls the wider view itself; the field of view
   can be widened, with the Mech's arm and cockpit keeping their size; **Fill 16:10 screens** for the Steam Deck
+- **Graphics API choice:** Vulkan (with HDR), Direct3D 11 on Windows (no HDR or stereoscopic 3D), or OpenGL 3.3;
+  Automatic uses Vulkan where the graphics have Vulkan 1.3, else Direct3D 11 on Windows, else OpenGL
 - **Internal resolution** from 1x (240p) to 10x (2400p; 9x is 4K), or matched to the window; AMD FSR 1 upscaling,
   anisotropic filtering, HDR on Windows
 - **30, 60, 90, 120 or 144 FPS** (30 is the original), V-Sync on or off, and video presets, including one for the
@@ -54,7 +56,7 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 - **amiibo rewards:** the paint jobs that amiibo unlock, switched on in the menu (your saves are not changed)
 - **Save states** on a controller chord (Back + RB to save, Back + LB to load), quick save and load on the keyboard
 - **Bug reports from the game:** **Open the bug report form** (in the launcher and the game's menu) opens the form
-  on [Issues](https://github.com/gminustwo/recomp-force/issues) and your logs folder, to drag the log in
+  on [Issues](https://github.com/dilosekans01/recomp-force/issues) and your logs folder, to drag the log in
 - **Discord status** (Game tab): your Discord profile shows what you are playing (in the menus, on a mission, Blast
   Ball) and with how many players, through the Discord app on your computer
 - **In-place updates:** the launcher finds a new release and installs it where the program is, keeping your saves,
@@ -71,7 +73,8 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 - A decrypted dump of *Metroid Prime: Federation Force*, the USA release (title ID `000400000016E300`): `.3ds`, `.cci`
   or `.cxi`, or one compressed by Azahar (`.zcci`, `.zcxi`). Encrypted dumps are refused. Recomp Force never asks for
   keys.
-- A graphics card with Vulkan 1.3. On a Mac: Apple Silicon (M1 or newer) and macOS 13 or newer.
+- A graphics card with Vulkan 1.3. On Windows, Direct3D 11 or OpenGL 3.3 also works. On a Mac: Apple Silicon (M1 or
+  newer) and macOS 13 or newer.
 - About 1 GB of free space, and an internet connection for the first build (it downloads its build tools, about
   105 MB).
 
@@ -190,7 +193,7 @@ folder they are in (a Checkpoint or JKSM backup, or the emulator's folder); your
 ## Reporting a problem
 
 **Open the bug report form**, in the launcher or in the game's menu (F1), opens the **Bug report** form on
-[Issues](https://github.com/gminustwo/recomp-force/issues/new/choose) in your browser and your logs folder beside it,
+[Issues](https://github.com/dilosekans01/recomp-force/issues/new/choose) in your browser and your logs folder beside it,
 so you can drag the log in. Or open the Issues page yourself and pick **Bug report**: the form asks for what helps. Please check the open issues first, and report one problem per issue.
 What to have at hand:
 

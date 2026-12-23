@@ -21,7 +21,9 @@
  *
  * OpenGL (RF_OPENGL, video_gl.c) presents instead with --renderer=opengl, and with --renderer=auto (the default) where
  * Vulkan has no 1.3 device for the window: everything above but the drawing, which video_gl.c does with the same
- * shaders. The 3D then runs on the CPU (pica_sw.c). */
+ * shaders. The 3D then runs on the CPU (pica_sw.c). Direct3D 11 (RF_DX11, video_d3d11.c) is the Windows alternative
+ * (--renderer=dx11): the Vulkan presenter's layout, filters and compositor quads in HLSL, with the overlay's Direct3D 11
+ * backend; its 3D also runs on the CPU until the Direct3D 11 PICA renderer is in. */
 #include "gpu.h"
 #include "input.h"
 #include "rf/rf.h"
@@ -39,6 +41,9 @@
 #include "vk_diag.h"
 #ifdef RF_OPENGL
 #include "video_gl.h"
+#endif
+#ifdef RF_DX11
+#include "video_d3d11.h"
 #endif
 #include <ctype.h>
 #include <math.h>
@@ -135,6 +140,10 @@ static void queue_release(void) {   /* free with none kept: a submission finds i
 static int vk13;     /* the device has Vulkan 1.3's dynamic rendering */
 static int vk_hw;    /* the hardware PICA renderer and the GPU presenter can run: with Vulkan 1.3, or in the 1.1 mode (vk_rp.h) */
 static int use_gl;   /* presenting with OpenGL (video_gl.c), not Vulkan */
+#ifdef RF_DX11
+static int use_d3d11;   /* presenting with Direct3D 11 (video_d3d11.c), not Vulkan */
+int video_d3d11(void) { return use_d3d11; }
+#endif
 unsigned g_vid_acquire_fail, g_vid_present_fail, g_vid_presented; int g_vid_last_err;
 /* the main thread's waits in presenting (main.c's 2 s line): the last frame's fence, the next image, the present */
 double g_vid_wait_fence, g_vid_wait_acquire, g_vid_wait_present;
@@ -142,8 +151,8 @@ double g_vid_wait_fence, g_vid_wait_acquire, g_vid_wait_present;
 double g_vid_gap_min, g_vid_gap_max;
 static double wait_clock(void) { return (double)SDL_GetPerformanceCounter() / (double)SDL_GetPerformanceFrequency(); }
 
-/* why video_init failed, for the message the player sees (video_explain): Vulkan's reason, OpenGL's */
-static char init_error[256], gl_error[256];
+/* why video_init failed, for the message the player sees (video_explain): Vulkan's reason, OpenGL's, Direct3D 11's */
+static char init_error[256], gl_error[256], dx11_error[256];
 #define VK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { fprintf(stderr, "video: %s failed (%d)\n", #x, r_); \
     snprintf(init_error, sizeof init_error, "%s failed (%d)", #x, (int)r_); return -1; } } while (0)
 
@@ -154,8 +163,8 @@ enum { F_NEAREST, F_LINEAR, F_SHARP, F_FSR, F_FXAA, F_COUNT };
 static const char *filter_names[F_COUNT] = { "nearest", "linear", "sharp", "fsr", "fxaa" };
 static const char *aspect_names[3] = { "keep", "integer", "stretch" };
 static const char *fs_names[3] = { "off", "borderless", "exclusive" };
-enum { R_AUTO, R_VULKAN, R_OPENGL };
-static const char *renderer_names[3] = { "auto", "vulkan", "opengl" };
+enum { R_AUTO, R_VULKAN, R_OPENGL, R_DX11 };
+static const char *renderer_names[4] = { "auto", "vulkan", "opengl", "dx11" };
 #ifdef __SWITCH__
 static int opt_renderer = R_OPENGL;   /* (the Switch's homebrew has no Vulkan: OpenGL, Mesa's) */
 #else
@@ -190,7 +199,13 @@ int video_option(const char *name, const char *value) {
     else if (!strcmp(name, "aspect") && (i = pick(value, aspect_names, 3)) >= 0) opt_aspect = i;
     else if (!strcmp(name, "fullscreen") && (i = pick(value, fs_names, 3)) >= 0) { opt_fs = i; if (i) fs_last = i; }
     else if (!strcmp(name, "auto_gameplay") && (i = pick(value, layout_names, L_AUTO)) >= 0) opt_auto_gameplay = i;
-    else if (!strcmp(name, "renderer") && (i = pick(value, renderer_names, 3)) >= 0) {
+    else if (!strcmp(name, "renderer") && (i = pick(value, renderer_names,
+#ifdef RF_DX11
+             4
+#else
+             3
+#endif
+             )) >= 0) {
 #ifndef __SWITCH__   /* (OpenGL is all there is) */
         opt_renderer = i;
 #endif
@@ -262,6 +277,9 @@ static void show_fullscreen(void) {
 static void drawable_size(int *w, int *h) {
 #ifdef RF_OPENGL
     if (use_gl) { SDL_GL_GetDrawableSize(win, w, h); return; }
+#endif
+#ifdef RF_DX11
+    if (use_d3d11) { SDL_GetWindowSize(win, w, h); return; }
 #endif
     SDL_Vulkan_GetDrawableSize(win, w, h);
 }
@@ -772,14 +790,16 @@ void video_explain(const char *log) {
 #if defined(__ANDROID__)
              /* (#54: the PC's text, Mesa and all, on a phone; Android's dialog wraps the lines itself) */
              "recomp-force could not open its window: this device's Vulkan graphics driver could not show it.\n\n"
-             "Please report it at github.com/gminustwo/recomp-force/issues with your device's name and the file named "
+             "Please report it at github.com/dilosekans01/recomp-force/issues with your device's name and the file named "
              "below (in Android/data/io.github.gminustwo.recompforce/files/user).\n\n"
 #elif defined(__APPLE__)
              "recomp-force could not open its window: its Vulkan driver (MoltenVK, inside the app) could not\n"
              "show one. It needs a Mac with Apple Silicon (M1 or newer) and macOS 13 or newer.\n\n"
 #else
              "recomp-force could not open its window: it needs a graphics driver\n"
-#ifdef RF_OPENGL
+#if defined(RF_DX11) && defined(RF_OPENGL)
+             "with Vulkan, Direct3D 11 or OpenGL 3.3, and this computer has none that can show one.\n\n"
+#elif defined(RF_OPENGL)
              "with Vulkan or OpenGL 3.3, and this computer has none that can show one.\n\n"
 #else
              "with Vulkan, and this computer has none that can show one.\n\n"
@@ -797,8 +817,9 @@ void video_explain(const char *log) {
              "Install your system's Vulkan driver (Mesa's for AMD and Intel\n"
              "graphics, or NVIDIA's own).\n\n"
 #endif
-             "Reason: %s%s%s\nDetails: %s",
-             init_error[0] ? init_error : "unknown", gl_error[0] ? "; OpenGL: " : "", gl_error, log && *log ? log : "the log");
+             "Reason: %s%s%s%s%s\nDetails: %s",
+             init_error[0] ? init_error : "unknown", gl_error[0] ? "; OpenGL: " : "", gl_error,
+             dx11_error[0] ? "; Direct3D 11: " : "", dx11_error, log && *log ? log : "the log");
     if (win) SDL_HideWindow(win);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "recomp-force", text, NULL);
 }
@@ -1246,6 +1267,9 @@ static void gl_interval(void) {
 #ifdef RF_OPENGL
     if (use_gl) vgl_swap_interval(opt_vsync && target_fps <= 60 && rf_overlay_launcher_mode() ? 1 : 0);
 #endif
+#ifdef RF_DX11
+    if (use_d3d11) vdx_swap_interval(opt_vsync && target_fps <= 60 && rf_overlay_launcher_mode() ? 1 : 0);
+#endif
 }
 #ifdef RF_OPENGL
 static int gl_open(int win_w, int win_h) {
@@ -1283,6 +1307,27 @@ static void gl_close(void) {
     vgl_shutdown();
     if (win) SDL_DestroyWindow(win);
     win = NULL; use_gl = 0;
+}
+#endif
+#ifdef RF_DX11
+static int dx11_open(int win_w, int win_h) {
+    win = SDL_CreateWindow("Metroid Prime: Federation Force", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, win_w, win_h,
+                           SDL_WINDOW_RESIZABLE | hidden_until_fullscreen());
+    if (!win) { snprintf(dx11_error, sizeof dx11_error, "%s", SDL_GetError()); fprintf(stderr, "video: Direct3D 11 window: %s\n", dx11_error); return -1; }
+    SDL_SetWindowMinimumSize(win, BOT_W, SCR_H);
+    if (opt_fs) { apply_fullscreen(); show_fullscreen(); }
+    if (vdx_init(win, dx11_error, sizeof dx11_error)) { fprintf(stderr, "video: Direct3D 11: %s\n", dx11_error); return -1; }
+    use_d3d11 = 1;
+    gl_interval();
+    rf_overlay_hdr(0, disp_peak, disp_paper);   /* no HDR output with Direct3D 11 */
+    if (opt_res_match) { int w, h; drawable_size(&w, &h); match_resolution(w, h); }
+    display_line();
+    return 0;
+}
+static void dx11_close(void) {
+    vdx_shutdown();
+    if (win) SDL_DestroyWindow(win);
+    win = NULL; use_d3d11 = 0;
 }
 #endif
 
@@ -1333,16 +1378,26 @@ int video_init(int scale) {
     static const int cw[L_COUNT] = { TOP_W, TOP_W + BOT_W, TOP_W + BOT_W / 2, TOP_W, BOT_W, 0, TOP_W }, chh[L_COUNT] = { 2 * SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, SCR_H, 2 * SCR_H };
     const int win_w = opt_layout == L_SINGLE ? (int)lroundf(SCR_H * scale * opt_window_aspect) : cw[opt_layout] * scale;   /* single: 16:9 (1280x720 at 3) */
     const int win_h = chh[opt_layout] * scale;
-    /* auto: Vulkan where it has 1.3, else OpenGL, else Vulkan without 1.3 (its presenter scales on the CPU) */
+    /* auto: Vulkan where it has 1.3, else Direct3D 11 (Windows), else OpenGL, else Vulkan without 1.3 (its presenter scales on the CPU) */
     int vk = -1;
-#ifdef RF_OPENGL
+#ifdef RF_DX11
+    if (opt_renderer == R_DX11) { if (!dx11_open(win_w, win_h)) return 0; dx11_close(); return -1; }
+#endif
+#if defined(RF_OPENGL) || defined(RF_DX11)
     if (opt_renderer != R_OPENGL) {
         if (!(vk = vk_open_(win_w, win_h, opt_renderer == R_AUTO))) return 0;
         vk_close();
         if (opt_renderer == R_VULKAN) return -1;
     }
+#ifdef RF_DX11
+    if (opt_renderer != R_OPENGL) { if (!dx11_open(win_w, win_h)) return 0; dx11_close(); }
+#endif
+#ifdef RF_OPENGL
     if (!gl_open(win_w, win_h)) return 0;
     gl_close();
+#else
+    if (opt_renderer == R_OPENGL) fprintf(stderr, "video: no OpenGL in this build: Vulkan\n");
+#endif
     if (vk == 1) { if (!vk_open_(win_w, win_h, 0)) return 0; vk_close(); }
     return -1;
 #else
@@ -2191,6 +2246,35 @@ static int gl_frame(int dw, int dh, const ScreenSource *top, const ScreenSource 
     return 1;
 }
 #endif
+#ifdef RF_DX11
+/* Direct3D 11: the frame laid out as the Vulkan path below does it, drawn and presented by video_d3d11.c */
+static int dx11_frame(int dw, int dh, const ScreenSource *top, const ScreenSource *bottom) {
+    (void)top; (void)bottom;
+    if (dw < 1 || dh < 1 || (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED)) return 1;
+    Rect rt, rb; layout_rects(dw, dh, &rt, &rb);
+    int single = effective_layout() == L_SINGLE; RfFrame mf = { { 0 }, { 0 }, NULL, 0 };
+    rf_set_single(single);
+    rf_compose(bot_px, now_s(), input_buttons(), (float)dw, (float)dh, &mf);
+    if (single) { rt = (Rect){ mf.top[0], mf.top[1], mf.top[2], mf.top[3], 1 }; rb.on = 0; }
+    else mf.count = 0;
+    rf_overlay_panel(single ? mf.panel : NULL);
+    int ks = dh / 480; ks = ks < 1 ? 1 : ks > UI_KMAX ? UI_KMAX : ks;
+    VglFrame f = { dw, dh, top_px, bot_px, { rt.x, rt.y, rt.w, rt.h, rt.on }, { rb.x, rb.y, rb.w, rb.h, rb.on }, opt_filter, opt_sharp, &mf,
+                   NULL, TOAST_W * ks, TOAST_H * ks, 0 };
+    static int toast_w;
+    if (toast_text && (toast_dirty || toast_w != f.toast_w)) {
+        fill(toast_px, f.toast_w, 0, 0, f.toast_w, f.toast_h, 0x101820, 210);
+        text(toast_px, f.toast_w, f.toast_h, (f.toast_w - 8 * ks * (int)strlen(toast_text)) / 2, 3 * ks, toast_text, 0xffffff, ks);
+        f.toast = toast_px; toast_dirty = 0; toast_w = f.toast_w;
+    }
+    f.toast_show = toast_w && !rf_overlay_visible() && now_s() < toast_until;
+    f.scan_top = top->valid && ((top->format & 7) == 1 || (top->format & 7) == 2) ? top->addr : 0;
+    f.scan_bottom = bottom->valid && ((bottom->format & 7) == 1 || (bottom->format & 7) == 2) ? bottom->addr : 0;
+    vdx_frame(&f);
+    g_vid_presented++;
+    return 1;
+}
+#endif
 
 /* PWR_HDR_DUMP=<s>[,<s>...]: at those run times (from the first frame) with HDR on, the HDR pass's two inputs as they
    are, the game's picture and the interface layer (8 bits, gamma-encoded, the layer premultiplied by its coverage), with
@@ -2573,6 +2657,10 @@ int video_frame(void) {
             if (use_gl) { extern int pica_gl_bottom_pixels(uint32_t addr, uint8_t *out); read_back = pica_gl_bottom_pixels(bottom.addr, bot_px); }
             else
 #endif
+#ifdef RF_DX11
+            if (use_d3d11) { extern int pica_d3d11_bottom_pixels(uint32_t addr, uint8_t *out); read_back = pica_d3d11_bottom_pixels(bottom.addr, bot_px); }
+            else
+#endif
             read_back = gpu_ok && vk_hw && pica_vk_bottom_pixels(bottom.addr, bot_px);
         }
         if (!read_back) decode_screen(&bottom, BOT_W, bot_px);
@@ -2609,7 +2697,14 @@ int video_frame(void) {
 
     /* window resized or swapchain lost: rebuild before drawing */
     static int last_dw = -1, last_dh = -1; int dw, dh; drawable_size(&dw, &dh);
-    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) { if (!use_gl && recreate_swapchain()) return 0; if (opt_res_match) match_resolution(dw, dh); }
+    if (last_dw >= 0 && (dw != last_dw || dh != last_dh)) {
+#ifdef RF_DX11
+        if (use_d3d11) { /* (video_d3d11.c resizes its swap chain at the next frame) */ }
+        else
+#endif
+        if (!use_gl && recreate_swapchain()) return 0;
+        if (opt_res_match) match_resolution(dw, dh);
+    }
     last_dw = dw; last_dh = dh;
     stage_set(STAGE_MAIN, "the settings overlay's actions");
     rf_overlay_frame();   /* the settings overlay's actions: before an image is acquired, as V-Sync rebuilds the swapchain */
@@ -2623,6 +2718,13 @@ int video_frame(void) {
         static int told; float d; int s;
         if (!told && rf_stereo(&d, &s)) { told = 1; fprintf(stderr, "video: stereoscopic 3D chosen, not shown: it needs Vulkan\n"); }
         return gl_frame(dw, dh, &top, &bottom);
+    }
+#endif
+#ifdef RF_DX11
+    if (use_d3d11) {
+        static int told; float d; int s;
+        if (!told && rf_stereo(&d, &s)) { told = 1; fprintf(stderr, "video: stereoscopic 3D chosen, not shown: it needs Vulkan\n"); }
+        return dx11_frame(dw, dh, &top, &bottom);
     }
 #endif
     {   /* HDR: the display's state when the settings open (Windows' "Use HDR" may have changed), the player's setting */
@@ -2935,6 +3037,9 @@ void video_shutdown(void) {
     if (dev) { queue_acquire(); vk_wait_device(dev); queue_release(); if (gpu_ok) rf_overlay_shutdown(); }
 #ifdef RF_OPENGL
     if (use_gl) vgl_shutdown();
+#endif
+#ifdef RF_DX11
+    if (use_d3d11) vdx_shutdown();
 #endif
     if (pads_thread) { SDL_AtomicSet(&pads_quit, 1); SDL_WaitThread(pads_thread, NULL); pads_thread = NULL; }
     SDL_Quit();

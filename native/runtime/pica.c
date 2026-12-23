@@ -196,7 +196,8 @@ static __attribute__((noinline)) void write_reg_draw(uint32_t id) {
         fprintf(stderr, "order: draw into %08x %ux%u shader %03x tex %08x %ux%u vp %.0fx%.0f depth %u (map %.4f %.4f, func %x) n %u scissor %x %08x %08x vpofs %08x%s%s\n", pa_to_va((regs[0x11D] & 0x0fffffffu) << 3), fw, fh,
                 regs[0x2BA] & 0xffff, (regs[0x080] & 1) ? pa_to_va((regs[0x085] & 0x0fffffffu) << 3) : 0, (regs[0x082] >> 16) & 0x7ff, regs[0x082] & 0x7ff,
                 2 * f24(regs[0x041]), 2 * f24(regs[0x043]), regs[0x107] & 1, f24(regs[0x04D]), f24(regs[0x04E]), (regs[0x107] >> 4) & 7, regs[0x228], regs[0x065] & 3, regs[0x066], regs[0x067], regs[0x068],
-                skip_right_eye && !rec_replaying && !touch_target ? " (right eye: left out)" : "", rec_replaying ? " (replay)" : "");        if (skip_right_eye && !rec_replaying) {
+                skip_right_eye && !rec_replaying && !touch_target ? " (right eye: left out)" : "", rec_replaying ? " (replay)" : "");
+        if (skip_right_eye && !rec_replaying) {
         if (touch_target) skip_right_eye = 0;
         else {
             if (!g_right_eye_draws_skipped++)

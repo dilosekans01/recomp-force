@@ -4,7 +4,7 @@
 # Compilers: GCC or Clang (MinGW-w64 on Windows). Needs SDL2, Vulkan headers and loader, glslc.
 cmake_minimum_required(VERSION 3.16)
 project(rf_native C CXX)
-set(RF_NATIVE_VERSION "0.0.6")   # the launcher shows it; the native code's module.json records it
+set(RF_NATIVE_VERSION "0.0.7")   # the launcher shows it; the native code's module.json records it
 # Where the launcher looks for newer releases (GitHub owner/repository; its releases must be public): their packages,
 # as tools/package names them, update the installation in place (launcher.cpp)
 set(RF_UPDATE_REPO "gminustwo/recomp-force" CACHE STRING "GitHub repository whose releases the launcher offers as updates")
@@ -207,6 +207,23 @@ if (RF_OPENGL)
     list(APPEND RF_GL_SOURCES runtime/video_gl.c runtime/gl_load.c runtime/pica_gl.c)
 endif()
 
+# Direct3D 11 presentation (runtime/video_d3d11.c): Windows only, with the overlay's Direct3D 11 backend.
+option(RF_DX11 "Direct3D 11 presentation on Windows" ${WIN32})
+set(RF_DX11_SOURCES "")
+if (RF_DX11 AND WIN32)
+    set(RF_DX11_SHADERS "")
+    foreach(sh fsr_easu.hlsl fsr_rcas.hlsl)
+        add_custom_command(OUTPUT ${SHO}/${sh}.inc
+          COMMAND ${CMAKE_COMMAND} -E make_directory ${SHO}
+          COMMAND ${CMAKE_COMMAND} -DIN=${SH}/${sh} -DOUT=${SHO}/${sh}.inc -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/hlsl2inc.cmake
+          DEPENDS ${SH}/${sh} ${SH}/fsr/ffx_a.h ${SH}/fsr/ffx_fsr1.h ${CMAKE_CURRENT_SOURCE_DIR}/cmake/hlsl2inc.cmake)
+        list(APPEND RF_DX11_SHADERS ${SHO}/${sh}.inc)
+    endforeach()
+    set(RF_DX11_SOURCES runtime/video_d3d11.c runtime/pica_d3d11.c ${RF_DX11_SHADERS})
+else()
+    set(RF_DX11 OFF)
+endif()
+
 set(RF_NATIVE_SOURCES
   runtime/main.c runtime/kernel.c runtime/services.c runtime/sysdata.c runtime/ir.c runtime/uds.c runtime/uds_online.c runtime/netrelay.cpp runtime/cpu_speed.c runtime/fs.c runtime/dump.c runtime/gsp.c runtime/pica.c runtime/video.c
   runtime/dsp.c runtime/pica_sw.c runtime/input.c runtime/pica_vk.c runtime/pica_vsgen.c runtime/runtime.c
@@ -222,7 +239,7 @@ set(RF_NATIVE_SOURCES
   ${SHO}/present.vert.inc ${SHO}/present.frag.inc
   ${SHO}/fsr_easu.frag.inc ${SHO}/fsr_rcas.frag.inc ${SHO}/pica_nd.frag.inc ${SHO}/rf.vert.inc ${SHO}/rf.frag.inc
   ${SHO}/hdr.frag.inc ${SHO}/pica.vert.11.inc ${SHO}/pica_vs.vert.11.inc ${SHO}/pica.frag.11.inc ${SHO}/pica_nd.frag.11.inc ${SHO}/pica_simple.frag.inc
-  ${RF_GL_SOURCES})
+  ${RF_GL_SOURCES} ${RF_DX11_SOURCES})
 if (ANDROID)
     # The Android app (native/android): this program as libmain.so, which SDL's Java side loads and runs (SDL_main);
     # runtime/android.c is what it asks of the app's Java side (RfActivity)
@@ -339,6 +356,12 @@ if (RF_OPENGL)   # its loader opens the system's OpenGL library itself
     target_sources(rf_native_imgui PRIVATE ${RF_IMGUI_DIR}/backends/imgui_impl_opengl3.cpp)
     target_link_libraries(rf_native_imgui PUBLIC ${CMAKE_DL_LIBS})
     target_compile_definitions(recomp-force PRIVATE RF_OPENGL)
+endif()
+if (RF_DX11)
+    target_sources(rf_native_imgui PRIVATE ${RF_IMGUI_DIR}/backends/imgui_impl_dx11.cpp)
+    target_link_libraries(rf_native_imgui PUBLIC d3d11)
+    target_compile_definitions(recomp-force PRIVATE RF_DX11)
+    target_link_libraries(recomp-force PRIVATE d3d11 dxgi d3dcompiler)
 endif()
 if (NINTENDO_SWITCH)   # what the Switch's C library lacks (runtime/switch/include: dlfcn.h, implemented in nx.c)
     target_include_directories(rf_native_imgui BEFORE PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/runtime/switch/include)

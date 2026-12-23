@@ -53,8 +53,19 @@ VkShaderModule pica_vsgen_module(VkDevice dev);   /* pica_vsgen.c */
 #define GL_FWD(value) ((void)0)
 #define GL_FWD_VOID(call) ((void)0)
 #endif
+#ifdef RF_DX11
+#include "pica_d3d11.h"
+#define D3D_FWD(value) do { if (pica_d3d11_on()) return value; } while (0)
+#define D3D_FWD_VOID(call) do { if (pica_d3d11_on()) { call; return; } } while (0)
+#else
+#define D3D_FWD(value) ((void)0)
+#define D3D_FWD_VOID(call) ((void)0)
+#endif
 
 int video_vk(VkPhysicalDevice *p, VkDevice *d, VkQueue *q, uint32_t *family);
+#ifdef RF_DX11
+extern int video_d3d11(void);
+#endif
 void video_queue_lock(void);
 void video_queue_unlock(void);
 VkResult video_queue_submit(uint32_t n, const VkCommandBuffer *cbs, VkFence fence);   /* never waits for presenting (video.c) */
@@ -448,6 +459,7 @@ static void decode_px(const Surf *s, const uint8_t *p, uint8_t *o) {
 /* GX MemoryFill over exactly a known target: the next batch clears the image on the GPU instead of uploading */
 void pica_vk_filled(uint32_t start, uint32_t end) {
     GL_FWD_VOID(pica_gl_filled(start, end));
+    D3D_FWD_VOID(pica_d3d11_filled(start, end));
     if (state != 1) return;
     if (vtrace) fprintf(stderr, "vk: fill %08x-%08x\n", start, end);
     for (int i = 0; i < nsurf; i++) {
@@ -698,16 +710,18 @@ static void aliases_writeback(uint32_t start, uint32_t end, int can_flush);
 /* gsp.c: a GX command (or the CPU, at the VBlank tick) is about to read or write these guest bytes *//* gsp.c: a GX command (or the CPU, at the VBlank tick) is about to read or write these guest bytes */
 void pica_vk_sync_range(uint32_t start, uint32_t end) {
     GL_FWD_VOID(pica_gl_sync_range(start, end));
+    D3D_FWD_VOID(pica_d3d11_sync_range(start, end));
     if (state != 1) return;
     wb_why = 1;
     if (aliases_touch(start, end)) aliases_writeback(start, end, 1);
     wb_complete_range(start, end, NULL);
     wb_why = 0;
 }
-void pica_vk_sync_all(void) { GL_FWD_VOID(pica_gl_sync_all()); if (state != 1) return; aliases_writeback(0, 0xFFFFFFFFu, 1); if (pending_any()) wb_complete_range(0, 0xFFFFFFFFu, NULL); }
+void pica_vk_sync_all(void) { GL_FWD_VOID(pica_gl_sync_all()); D3D_FWD_VOID(pica_d3d11_sync_all()); if (state != 1) return; aliases_writeback(0, 0xFFFFFFFFu, 1); if (pending_any()) wb_complete_range(0, 0xFFFFFFFFu, NULL); }
 /* the VBlank tick: the downloads whose batches have finished land; nothing waits for the GPU */
 void pica_vk_sync_ready(void) {
     GL_FWD_VOID(pica_gl_sync_ready());
+    D3D_FWD_VOID(pica_d3d11_sync_ready());
     if (state != 1) return;
     if (vtrace) snprintf(wb_ctx, sizeof wb_ctx, "the VBlank tick: its batch done");
     for (int i = 0; i < nsurf; i++) {
@@ -720,6 +734,7 @@ void pica_vk_alias_discard(uint32_t start, uint32_t end);
 static void aliases_filled(uint32_t start, uint32_t end);
 void pica_vk_discard_range(uint32_t start, uint32_t end) {   /* a fill over the whole target: its download is not needed */
     GL_FWD_VOID(pica_gl_discard_range(start, end));
+    D3D_FWD_VOID(pica_d3d11_discard_range(start, end));
     if (state != 1) return;
     pica_vk_alias_discard(start, end);
     for (int i = 0; i < nsurf; i++) { Surf *s = &surfs[i]; if (s->wb_pending && s->addr >= start && s->addr + surf_size(s) <= end) { s->wb_pending = 0; surf_sup_clear(s); } }
@@ -997,6 +1012,7 @@ static CopyAlias *alias_take(uint32_t out, uint32_t span, const CopyAlias *keep)
 /* gsp.c: a GX operation overwrites these bytes: the GPU-only textures wholly inside need never get their bytes */
 void pica_vk_alias_discard(uint32_t start, uint32_t end) {
     GL_FWD_VOID(pica_gl_alias_discard(start, end));
+    D3D_FWD_VOID(pica_d3d11_alias_discard(start, end));
     if (state != 1) return;
     for (int i = 0; i < MAX_ALIAS; i++) { CopyAlias *a = &aliases[i]; if (a->deferred && a->addr >= start && a->addr + a->span <= end) { a->deferred = 0; alias_sup_clear(a); } }
 }
@@ -1043,6 +1059,7 @@ static void map_readback(VkImage from, uint32_t w, uint32_t h, uint32_t S) {
 /* pica.c (GX thread): the map's visible part as texture coordinates u0 v0 u1 v1; 1 found, 2 nothing visible, 0 not known */
 int pica_vk_map_box(float uv[4]) {
     GL_FWD(0);   /* (OpenGL: not known, the whole map's backing) */
+    D3D_FWD(pica_d3d11_map_box(uv));
     if (state != 1) return 0;
     if (mrb_pending) {
         const BatchSet *b = &sets[mrb_set];
@@ -1074,6 +1091,7 @@ int pica_vk_map_box(float uv[4]) {
 }
 int pica_vk_map_keep(uint32_t addr, uint32_t w, uint32_t h) {
     GL_FWD(pica_gl_map_keep(addr, w, h));
+    D3D_FWD(pica_d3d11_map_keep(addr, w, h));
     if (state != 1) return 0;
     Surf *s = NULL;
     for (int i = 0; i < nsurf && !s; i++) if (!surfs[i].depth && !surfs[i].sub && surfs[i].addr == addr && surfs[i].w == w && surfs[i].h == h && surfs[i].fmt == 0) s = &surfs[i];
@@ -1101,7 +1119,7 @@ int pica_vk_map_keep(uint32_t addr, uint32_t w, uint32_t h) {
     if (vtrace) fprintf(stderr, "vk: the map's picture kept from %08x %ux%u\n", addr, w, h);
     return 1;
 }
-int pica_vk_map_valid(void) { GL_FWD(pica_gl_map_valid()); return state == 1 && map_valid; }
+int pica_vk_map_valid(void) { GL_FWD(pica_gl_map_valid()); D3D_FWD(pica_d3d11_map_valid()); return state == 1 && map_valid; }
 static void map_drop(void) { if (map_img.img) img_retire(&map_img); memset(&map_img, 0, sizeof map_img); map_valid = 0; }
 
 /* A CPU TextureCopy of one repeated word (a MemoryFill's bytes) into whole tiles of a copy alias: Federation Force's glow
@@ -1410,6 +1428,7 @@ static int texcopy_into_alias(uint32_t in, uint32_t out, uint32_t size, uint32_t
 int pica_vk_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line) {
     static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL;
     GL_FWD(pica_gl_texture_copy_fill(in, out, size, in_line, out_line));
+    D3D_FWD(pica_d3d11_texture_copy_fill(in, out, size, in_line, out_line));
     if (state != 1 || off) return 0;
     return texcopy_fill_alias(in, out, size, in_line, out_line);
 }
@@ -1419,11 +1438,13 @@ int pica_vk_texture_copy_fill(uint32_t in, uint32_t out, uint32_t size, uint32_t
 int pica_vk_copy_overtakes(void) {
     static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL || sup_off();
     GL_FWD(0);
+    D3D_FWD(pica_d3d11_copy_overtakes());
     return state == 1 && !off;
 }
 int pica_vk_texture_copy(uint32_t in, uint32_t out, uint32_t size, uint32_t in_line, uint32_t out_line) {
     static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL;   /* A/B: the CPU copies as before */
     GL_FWD(pica_gl_texture_copy(in, out, size, in_line, out_line));
+    D3D_FWD(pica_d3d11_texture_copy(in, out, size, in_line, out_line));
     tt_why = "";
     if (state != 1 || off) return 0;
     /* (the copies and downloads at the destination: copy_overtakes, once the copy is sure to be done here) */
@@ -1527,6 +1548,7 @@ static void bloom_out_note(uint32_t out, uint32_t flags) {
 int pica_vk_transfer_gpu(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags) {
     static int off = -1; if (off < 0) off = getenv("PWR_VK_NO_GPUCOPY") != NULL;   /* A/B: the CPU copies as before */
     GL_FWD(pica_gl_transfer_gpu(in, out, in_dim, out_dim, flags));
+    D3D_FWD(pica_d3d11_transfer_gpu(in, out, in_dim, out_dim, flags));
     if (state != 1 || off) return 0;
     uint32_t iw = in_dim & 0xffff, ih = in_dim >> 16, ow = (out_dim & 0xffff) / 2, oh = (out_dim >> 16) / 2;
     /* scale 2x2, both sides tiled (bit 5 with bit 1 clear), RGBA8 to RGBA8, no flip */
@@ -1943,6 +1965,9 @@ void pica_vk_quality(int resolution, int aniso) {
 #ifdef RF_OPENGL
     pica_gl_quality(resolution, aniso);
 #endif
+#ifdef RF_DX11
+    pica_d3d11_quality(resolution, aniso);
+#endif
 }
 static VkSampler sampler_for(int unit) {
     static const int parr[3] = { 0x083, 0x093, 0x09B };
@@ -2040,7 +2065,7 @@ static VkPipelineCache pcache; static atomic_int pcache_dirty; static double pca
 #define PQ_N (MAX_PIPES + 1)   /* (a ring of N holds N - 1: every pipe can be queued at once) */
 static int pq[PQ_N], pq_head, pq_tail; static pthread_mutex_t pq_lock = PTHREAD_MUTEX_INITIALIZER; static pthread_cond_t pq_cond = PTHREAD_COND_INITIALIZER;
 static atomic_int pipes_pending;
-int pica_vk_npipes(void) { GL_FWD(pica_gl_programs()); return npipes; }
+int pica_vk_npipes(void) { GL_FWD(pica_gl_programs()); D3D_FWD(pica_d3d11_programs()); return npipes; }
 static uint32_t pkey_hash(const PKey *k) { const uint8_t *b = (const uint8_t *)k; uint32_t h = 2166136261u; for (size_t i = 0; i < sizeof *k; i++) h = (h ^ b[i]) * 16777619u; return h; }
 static VkBlendFactor bf(uint32_t f) {
     static const VkBlendFactor t[15] = { VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_SRC_COLOR, VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR,
@@ -2258,6 +2283,9 @@ void pica_vk_preload(int on) {
 #ifdef RF_OPENGL
     pica_gl_preload(on);   /* (its program cache too) */
 #endif
+#ifdef RF_DX11
+    pica_d3d11_preload(on);
+#endif
 }
 void pica_vk_seed_dirty(void) { atomic_store(&seed_dirty, 1); }
 int pica_vsgen_lookup(VkShaderModule mod, uint64_t *key);
@@ -2358,6 +2386,7 @@ static int saves_start(int seed, int pc) {
 /* at exit: the last saves land before the process ends */
 void pica_vk_saves_wait(void) {
     GL_FWD_VOID(pica_gl_saves_wait());
+    D3D_FWD_VOID(pica_d3d11_saves_wait());
     pthread_mutex_lock(&sv_lock);
     while (sv_busy) pthread_cond_wait(&sv_cond, &sv_lock);
     pthread_mutex_unlock(&sv_lock);
@@ -2694,12 +2723,19 @@ static int init(void) {
     return 0;
 }
 
-int pica_vk_gpu_vs(void) { GL_FWD(pica_gl_gpu_vs()); return gpu_vs; }
+int pica_vk_gpu_vs(void) { GL_FWD(pica_gl_gpu_vs()); D3D_FWD(pica_d3d11_gpu_vs()); return gpu_vs; }
 
 int pica_vk_enabled(void) {
     if (state < 0) {
         const char *e = getenv("PWR_RENDERER");
         vtrace = getenv("PWR_VK_TRACE") != NULL;
+#ifdef RF_DX11
+        if (video_d3d11()) {   /* presenting with Direct3D 11: its renderer (pica_d3d11.c), else the software one */
+            state = 0;
+            if (!(e && !strcmp(e, "sw")) && pica_d3d11_init()) fprintf(stderr, "pica_d3d11: unavailable, using the software renderer\n");
+            return pica_d3d11_on();
+        }
+#endif
 #ifdef RF_OPENGL
         if (video_gl()) {   /* presenting with OpenGL: its renderer (pica_gl.c), else the software one */
             state = 0;
@@ -2711,6 +2747,7 @@ int pica_vk_enabled(void) {
         if (!state && !(e && !strcmp(e, "sw"))) fprintf(stderr, "pica_vk: unavailable, using the software renderer\n");
     }
     GL_FWD(1);
+    D3D_FWD(1);
     return state;
 }
 
@@ -2896,7 +2933,7 @@ static void kick_submit(void) {
 }
 
 static void pica_vk_flush_(void);
-void pica_vk_flush(void) { GL_FWD_VOID(pica_gl_flush()); uint64_t t0 = prof_ns(); pica_vk_flush_(); g_prof_flush_ns += prof_ns() - t0; }
+void pica_vk_flush(void) { GL_FWD_VOID(pica_gl_flush()); D3D_FWD_VOID(pica_d3d11_flush()); uint64_t t0 = prof_ns(); pica_vk_flush_(); g_prof_flush_ns += prof_ns() - t0; }
 static void pica_vk_flush_(void) {
     if (!recording) return;
     kick_draws = 0; kick_due = 0;
@@ -3029,6 +3066,7 @@ static void rescale(void) {
    checked against guest memory anyway) */
 void pica_vk_state_reset(void) {
     GL_FWD_VOID(pica_gl_state_reset());
+    D3D_FWD_VOID(pica_d3d11_state_reset());
     if (state != 1) return;
     sets_idle();   /* (gsp_quiesce wrote everything back before the state was saved; a loaded state's targets come from guest memory) */
     for (int i = 0; i < nsurf; i++) { surfs[i].wb_pending = 0; img_retire(&surfs[i].im); if (surfs[i].down.img) img_retire(&surfs[i].down); }
@@ -3071,6 +3109,7 @@ static void scanouts_drop(void) {   /* rescale; video.c may have submitted a use
 }
 void pica_vk_gx_reads(uint32_t start, uint32_t end) {   /* a GX operation reads guest bytes in [start, end) */
     GL_FWD_VOID(pica_gl_gx_reads(start, end));
+    D3D_FWD_VOID(pica_d3d11_gx_reads(start, end));
     if (state != 1) return;
     for (int i = 0; i < nsurf; i++) {
         Surf *s = &surfs[i];
@@ -3081,12 +3120,14 @@ void pica_vk_gx_reads(uint32_t start, uint32_t end) {   /* a GX operation reads 
 }
 void pica_vk_scanout_invalidate(uint32_t start, uint32_t end) {   /* a GX operation wrote guest bytes in [start, end) */
     GL_FWD_VOID(pica_gl_scanout_invalidate(start, end));
+    D3D_FWD_VOID(pica_d3d11_scanout_invalidate(start, end));
     pthread_mutex_lock(&scan_lock);
     for (int i = 0; i < MAX_SCAN; i++) if (scans[i].valid && start < scans[i].end && scans[i].addr < end) scans[i].valid = 0;
     pthread_mutex_unlock(&scan_lock);
 }
 int pica_vk_display_transfer(uint32_t in, uint32_t out, uint32_t in_dim, uint32_t out_dim, uint32_t flags) {
     GL_FWD(pica_gl_display_transfer(in, out, in_dim, out_dim, flags));
+    D3D_FWD(pica_d3d11_display_transfer(in, out, in_dim, out_dim, flags));
     rf_bottom_frame();   /* a frame was finished: the next bottom-screen draw starts one */
     bloom_out_note(out, flags);
     uint32_t iw = in_dim & 0xffff, ih = in_dim >> 16, ow = out_dim & 0xffff, oh = out_dim >> 16;
@@ -3175,6 +3216,7 @@ void pica_vk_scan_lock(int on) { if (on) pthread_mutex_lock(&scan_lock); else pt
    x across, y down), from the newest finished read-back of the framebuffer at addr, else of the other one (a frame older);
    0 when there is none (then guest memory has them: the CPU copy ran) */
 int pica_vk_bottom_pixels(uint32_t addr, uint8_t *out) {
+    D3D_FWD(pica_d3d11_bottom_pixels(addr, out));
     pthread_mutex_lock(&scan_lock);
     for (int i = 0; i < NSCAN_CB; i++) if (scan_used[i] && rb_pending[i] && vkGetFenceStatus(dev, scan_fences[i]) == VK_SUCCESS) rb_harvest(i);
     int k = rb_last_addr[0] == addr && rb_last_seq[0] ? 0 : rb_last_addr[1] == addr && rb_last_seq[1] ? 1 : -1;
@@ -3542,6 +3584,7 @@ static int pipe_usable(const PKey *k) {
    ready; both go on being built in the background), else pica_sw.c shades them on the CPU */
 int pica_vk_vs_ready(void) {
     GL_FWD(1);
+    D3D_FWD(1);
     if (!no_interp) return 1;
     if (ensure_pass()) return 1;   /* (no target: the draw goes nowhere either way) */
     VkShaderModule g = pica_vsgen_module(dev);
@@ -3555,6 +3598,7 @@ static void pica_vk_draw_(const Vtx *vcache, const uint32_t *vlist_index, const 
 void pica_vk_draw(const Vtx *vcache, const uint32_t *vlist_index, const uint32_t *vlist_slot, uint32_t nvlist,
                   const uint32_t *slots, uint32_t n, int topo) {
     GL_FWD_VOID(pica_gl_draw(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo));
+    D3D_FWD_VOID(pica_d3d11_draw(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo));
     uint64_t t0 = prof_ns(); pica_vk_draw_(vcache, vlist_index, vlist_slot, nvlist, slots, n, topo); g_prof_draw_ns += prof_ns() - t0;
 }
 static float world_zrow[2]; static int world_zrow_ok;   /* Federation Force: the world camera's depth row (c2.z, c2.w), from its full-view draws */

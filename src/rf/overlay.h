@@ -219,12 +219,12 @@ struct EmulatorSettings {
     bool power_saving = false; ///< Waits sleep instead of spinning (recomp-force main.c main_set_power_saving)
     int texture_detail = 1;    ///< Texture pack size: 1 full, 2 half, 4 quarter (recomp-force textures.cpp), from the next start
     int texture_detail_running = 1; ///< What the running game loads packs at (in the launcher: the same)
-    // recomp-force with OpenGL (RF_OPENGL): the Graphics API row. 0 automatic (Vulkan with 1.3, else OpenGL), 1 Vulkan,
-    // 2 OpenGL, from the next start; settings.ini [native] renderer
+    // recomp-force with OpenGL or Direct3D 11 (RF_OPENGL, RF_DX11): the Graphics API row. 0 automatic (Vulkan with 1.3,
+    // else OpenGL), 1 Vulkan, 2 OpenGL, 3 Direct3D 11, from the next start; settings.ini [native] renderer
     bool renderer_option = false;
     int renderer = 0;
     int renderer_running = 0; ///< The choice the running game started with (in the launcher: the same)
-    int renderer_active = 0;  ///< What presents now: 1 Vulkan, 2 OpenGL (0 not known yet)
+    int renderer_active = 0;  ///< What presents now: 1 Vulkan, 2 OpenGL, 3 Direct3D 11 (0 not known yet)
     int hdr_option = 0;        ///< The HDR rows: 0 none (the emulator build), 1 the display is not in HDR mode, 2 HDR possible
     float display_peak = 1000.f, display_paper = 200.f; ///< The display's peak brightness, Windows' SDR white (nits)
 };
@@ -463,6 +463,9 @@ public:
     /// context current; DrawOpenGL draws on the bound framebuffer.
     void InitOpenGL();
     void DrawOpenGL(std::uint32_t width, std::uint32_t height);
+    /// recomp-force's Direct3D 11 presenter (RF_DX11): the same menu through Dear ImGui's Direct3D 11 backend.
+    void InitDX11(void* device, void* context);
+    void DrawDX11(std::uint32_t width, std::uint32_t height);
     /// recomp-force: the menu shows the Mods or Textures tab, so their folders are scanned again for what the player
     /// added or removed meanwhile. Renderer thread.
     bool ModsTabShown() const;
@@ -528,6 +531,7 @@ private:
     ImGuiContext* context{};
     bool backend_ready = false;
     bool opengl = false; ///< The backend is OpenGL's (InitOpenGL), not Vulkan's
+    bool dx11 = false;   ///< The backend is Direct3D 11's (InitDX11), not Vulkan's
     float font_size = 32.f;
     double previous_time = 0.0;
     int tab = 0;

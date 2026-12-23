@@ -15,6 +15,8 @@ void rf_overlay_vk_init(VkInstance instance, VkPhysicalDevice physical, VkDevice
    on the window's framebuffer (bound) */
 void rf_overlay_gl_init(void);
 void rf_overlay_gl_draw(uint32_t width, uint32_t height);
+void rf_overlay_dx11_init(void *device, void *context);
+void rf_overlay_dx11_draw(uint32_t width, uint32_t height);
 void rf_overlay_shutdown(void);
 /* Each presented frame: rf_overlay_frame before drawing (actions, frame count), rf_overlay_panel with the bottom
    screen's panel (x, y, w, h) or NULL, then rf_overlay_draw inside the presentation's dynamic rendering */
