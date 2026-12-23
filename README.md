@@ -158,9 +158,10 @@ A / Cross accepts and B / Circle goes back; the **Nintendo menu layout** option 
 
 ### On Switch (homebrew)
 
-**Experimental:** on a first-model Switch, in the hand, missions ran at 47 to 50 FPS with the 60 FPS setting, the main
-menu at 41 and Blast Ball at 31 (2x resolution). It needs a Switch that already runs Atmosphère and the homebrew menu,
-and a game to start the menu from.
+**Experimental:** on a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, missions ran at
+43 to 54 FPS (34 in the heaviest spots), the main menu at 42, Blast Ball and the loadout screen at 30, and the
+debriefing at 21. It needs a Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu
+from.
 
 1. Unzip `recomp-force-<version>-switch.zip` to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
 2. On a PC, with your game file chosen: Game tab, **Build for Android** (a few minutes). The Switch runs the same code.
