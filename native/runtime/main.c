@@ -1271,6 +1271,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "native: %s\n", *done ? "guest main returned" : g_exit == RF_EXIT_RESTART ? "restart" : "window closed");
     const char *how = *done ? "the game's main returned" : g_exit == RF_EXIT_RESTART ? "Restart: the game starts again" : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
+#ifdef __SWITCH__
+    { extern void gsp_gx_stop(void), pica_gl_compiler_stop(void); gsp_gx_stop(); pica_gl_compiler_stop(); }   /* before the contexts go */
+#endif
     video_shutdown();
     rf_discord_stop();   /* the Discord presence cleared */
     rf_report_stop();    /* a bug report under way stopped (rf/launcher.cpp) */

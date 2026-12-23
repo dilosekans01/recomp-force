@@ -684,6 +684,7 @@ static void *nx_thread_main(void *p) {
     thread_note((uintptr_t)s.fn);
     void *const r = s.fn(s.arg);
     thread_gone();
+    { extern void nx_malloc_thread_end(void); nx_malloc_thread_end(); }
     return r;
 }
 int __real_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*fn)(void *), void *arg);

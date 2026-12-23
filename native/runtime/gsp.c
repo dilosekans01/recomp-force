@@ -14,6 +14,7 @@
 #include "state.h"
 #include "rf/rf.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -707,6 +708,7 @@ static void gx_exec(const uint32_t *w, uint8_t *snap, int irqs[2]) {
         int gpu_scan = pica_vk_display_transfer(w[1], w[2], w[3], w[4], w[5]);
         /* (the bottom screen's pixels for Samus Returns' compositor are read back from its scan-out copy: video.c) */
         if (!gpu_scan) {
+            if (gsp_frame_log()) fprintf(stderr, "fl: %u   transfer by the CPU\n", g_gsp_top_swaps);
             pica_vk_sync_range(w[1], in_end); pica_vk_sync_range(w[2], out_end);
             display_transfer(w[1], w[2], w[3], w[4], w[5]);
             rt_mem_written(w[2], out_end);
@@ -804,6 +806,18 @@ static void gx_done(const uint32_t *w, uint64_t t0, const int irqs[2]) {
     }
 }
 
+static int gx_started;   /* (under G) */
+/* the program ends: the GX worker stops after the command it runs, before the graphics contexts go (it drew on without them,
+   and the Switch showed its error screen: a data abort inside Mesa, 2026-12-22) */
+static atomic_int gx_stop, gx_stopped;
+void gsp_gx_stop(void) {
+    pthread_mutex_lock(&G); const int runs = gx_started; pthread_mutex_unlock(&G);
+    if (!runs) return;
+    atomic_store(&gx_stop, 1);
+    pthread_mutex_lock(&G); pthread_cond_broadcast(&gx_wake); pthread_mutex_unlock(&G);
+    for (int i = 0; i < 300 && !atomic_load(&gx_stopped); i++) { struct timespec ts = { 0, 5000000 }; nanosleep(&ts, NULL); }
+    if (!atomic_load(&gx_stopped)) fprintf(stderr, "gsp: the GX worker did not stop in 1.5 s\n");
+}
 static void *gx_worker(void *arg) {
 #ifdef __SWITCH__
     { extern void rf_nx_sample_me(const char *name); rf_nx_sample_me("gx"); }
@@ -816,6 +830,7 @@ static void *gx_worker(void *arg) {
         uint32_t w[8]; int qs[2];
         for (;;) {   /* gx_busy: TriggerCmdReqQueue runs commands itself (gx_inline) */
             gx_pending = 0;
+            if (atomic_load(&gx_stop)) { pthread_mutex_unlock(&G); atomic_store(&gx_stopped, 1); for (;;) { struct timespec ts = { 1, 0 }; nanosleep(&ts, NULL); } }
             if (!gx_busy && pop_gx(w, qs)) break;
             /* the game queues its next command within ~0.1 ms of the last one's interrupt, and a thread woken from a wait can take
                0.15-0.35 ms to run when the PC is lightly loaded (60 FPS): look again for a while before sleeping */
@@ -911,7 +926,7 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
         cmd[0] = HDR(5, 1, 0); cmd[1] = RES_OK; break;
     }
     case 0x0C: /* TriggerCmdReqQueue */
-        if (!gx_thread) pthread_create(&gx_thread, NULL, gx_worker, NULL);
+        if (!gx_thread) { gx_started = 1; pthread_create(&gx_thread, NULL, gx_worker, NULL); }
         {   /* PWR_PICA_LISTLOG=1: command lists as they are queued (pica.c logs them as they run) */
             static int ll = -1; if (ll < 0) ll = getenv("PWR_PICA_LISTLOG") != NULL;
             for (int q = 0; ll && shmem && shmem->addr && q < nthreads; q++) {

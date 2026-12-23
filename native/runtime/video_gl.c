@@ -50,6 +50,8 @@ typedef struct { float dst[4], src[4]; int mode[4]; float extra[4]; } Push;     
 typedef struct { float dst[4], src[4], style[4]; int flags[4]; float color[4]; } RfPush;   /* rf.vert's P */
 
 static SDL_Window *win;
+#define MORE_COMPILES 2
+static SDL_GLContext more_ctx[MORE_COMPILES];   /* (the Switch: the saved programs are made on three threads at the start) */
 static SDL_GLContext ctx, pica_ctx, compile_ctx;   /* the presenter's (this thread's), the PICA renderer's (the GX worker's), its compiles' */
 static int pica_bound, compile_bound, overlay_up;
 /* pica_gl.c: its scan-out textures, under its lock */
@@ -228,6 +230,9 @@ int vgl_init(SDL_Window *window, char *err, size_t err_size) {
     { extern void rf_nx_memory_line(const char *when); rf_nx_memory_line("the second OpenGL context"); }
 #endif
     compile_ctx = pica_ctx ? SDL_GL_CreateContext(win) : NULL;   /* its vertex shaders' compiles, on a thread of their own */
+#ifdef __SWITCH__
+    for (int i = 0; i < MORE_COMPILES; i++) more_ctx[i] = compile_ctx ? SDL_GL_CreateContext(win) : NULL;
+#endif
     SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, 0);
     SDL_GL_MakeCurrent(win, ctx);
 #ifdef __SWITCH__
@@ -300,6 +305,7 @@ static int bind_surfaceless(SDL_GLContext c) {
 }
 int vgl_renderer_bind(void) { if (bind_surfaceless(pica_ctx)) return -1; pica_bound = 1; return 0; }
 int vgl_compiler_bind(void) { if (bind_surfaceless(compile_ctx)) return -1; compile_bound = 1; return 0; }
+int vgl_compiler_bind_more(int i) { return i < 0 || i >= MORE_COMPILES || !more_ctx[i] ? -1 : bind_surfaceless(more_ctx[i]); }
 #else
 /* pica_gl.c, on the GX worker: the renderer's context current there. 0 ok. */
 int vgl_renderer_bind(void) { if (!pica_ctx || SDL_GL_MakeCurrent(win, pica_ctx)) return -1; pica_bound = 1; return 0; }
