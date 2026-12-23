@@ -258,10 +258,19 @@ static void show_fullscreen(void) {
 #endif
 }
 
+#ifdef __SWITCH__
+void rf_nx_picture_size(int *w, int *h);   /* nx.c */
+#endif
 /* the window's size in pixels (larger than its size in window coordinates on a Retina display) */
 static void drawable_size(int *w, int *h) {
 #ifdef RF_OPENGL
-    if (use_gl) { SDL_GL_GetDrawableSize(win, w, h); return; }
+    if (use_gl) {
+        SDL_GL_GetDrawableSize(win, w, h);
+#ifdef __SWITCH__
+        rf_nx_picture_size(w, h);   /* (in the hand, the part of the window its screen has pixels for) */
+#endif
+        return;
+    }
 #endif
     SDL_Vulkan_GetDrawableSize(win, w, h);
 }

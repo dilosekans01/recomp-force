@@ -191,6 +191,35 @@ Result __wrap_nwindowQueueBuffer(NWindow *nw, s32 slot, const NvMultiFence *fenc
     }
     return __real_nwindowQueueBuffer(nw, slot, fence);
 }
+/* PWR_NX_SCREEN=<s>: the console's own picture of its screen that long after the first frame, as user/screen.jpg (tests:
+   what the display shows, not what was drawn for it) */
+static void screen_thread(void *arg) {
+    svcSleepThread((s64)atoi(arg) * 1000000000ll);
+    static u8 jpg[0x80000]; u64 n = 0;
+    Result r = capsscInitialize();
+    if (R_SUCCEEDED(r)) { r = capsscCaptureJpegScreenShot(&n, jpg, sizeof jpg, ViLayerStack_Screenshot, 1000000000ll); capsscExit(); }
+    FILE *f = R_SUCCEEDED(r) ? fopen("user/screen.jpg", "wb") : NULL;
+    if (f) { fwrite(jpg, 1, (size_t)n, f); fclose(f); }
+    fprintf(stderr, "native: the screen's picture: %u bytes, result %#x\n", (unsigned)n, r);
+}
+/* The picture's size, on the main thread before each frame. SDL's window is 1920x1080 wherever the console is, and its size
+   cannot change while it has buffers: in the hand, whose screen is 1280x720, only its lower left 1280x720 is drawn and the
+   display told to show that part (OpenGL's rows go up, the window's down). All of it was drawn before, 2.25 times the
+   pixels, for the display to shrink (2026-12-22). PWR_NX_HAND_1080=1: as before */
+void rf_nx_picture_size(int *w, int *h) {
+    static int shot; if (!shot++ && getenv("PWR_NX_SCREEN")) {
+        static Thread th; if (R_SUCCEEDED(threadCreate(&th, screen_thread, getenv("PWR_NX_SCREEN"), NULL, 0x8000, 0x3b, 0))) threadStart(&th);
+    }
+    static int off = -1, was = -1; if (off < 0) off = getenv("PWR_NX_HAND_1080") != NULL;
+    const int hand = !off && *w == 1920 && *h == 1080 && appletGetOperationMode() == AppletOperationMode_Handheld;
+    if (hand != was) {
+        const Result r = hand ? nwindowSetCrop(nwindowGetDefault(), 0, *h - 720, 1280, *h) : nwindowSetCrop(nwindowGetDefault(), 0, 0, 0, 0);
+        fprintf(stderr, "video: the picture: %dx%d (%s)%s\n", hand && R_SUCCEEDED(r) ? 1280 : *w, hand && R_SUCCEEDED(r) ? 720 : *h, hand ? "in the hand" : "the whole window", R_FAILED(r) ? ": the display refused another part" : "");
+        if (R_FAILED(r)) { off = 1; was = 0; return; }
+        was = hand;
+    }
+    if (hand) { *w = 1280; *h = 720; }
+}
 Result __real_nwindowDequeueBuffer(NWindow *nw, s32 *slot, NvMultiFence *fence);
 Result __wrap_nwindowDequeueBuffer(NWindow *nw, s32 *slot, NvMultiFence *fence) {
     u32 held = mutexIsLockedByCurrentThread(&g_gl_lock.lock) ? g_gl_lock.counter : 0;
