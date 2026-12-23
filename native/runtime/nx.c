@@ -533,13 +533,20 @@ static Handle own_process(void) { Handle p = envGetOwnProcessHandle(); return p 
 
 /* Memory from the heap that can be mapped as a program's own: whole pages with nothing else holding them. What the
    graphics driver freed may still be marked as the GPU's for a while (svcMapProcessCodeMemory then refuses it, 0xd401):
-   such a block is passed over for another, and given back once one is found. */
-static void *plain_heap(size_t bytes) {
+   such a block is passed over for another, and given back once one is found.
+   From 2 MiB on it lies as far past a 2 MiB boundary as `to`, where it will be mapped: the system maps memory in 2 MiB
+   pages where the two agree, in 4 KiB ones elsewhere. The game's code is 103 MiB, some 7,800 functions a frame all over it,
+   and its memory 512 MiB: far more 4 KiB pages than the processor remembers the places of (2026-12-22).
+   PWR_NX_SMALL_PAGES=1: anywhere, as before. raw: what to free */
+#define BIG_PAGE 0x200000u
+static int big_pages(void) { static int on = -1; if (on < 0) on = getenv("PWR_NX_SMALL_PAGES") == NULL; return on; }
+static void *plain_heap(size_t bytes, uint64_t to, void **raw) {
     void *passed[64]; int n = 0; void *p = NULL;
+    const size_t off = bytes >= BIG_PAGE && big_pages() ? (size_t)(to & (BIG_PAGE - 1)) : 0, align = bytes >= BIG_PAGE && big_pages() ? BIG_PAGE : 0x1000;
     while (n < (int)(sizeof passed / sizeof *passed)) {
-        if (!(p = aligned_alloc(0x1000, bytes))) break;
+        if (!(p = aligned_alloc(align, bytes + off))) break;
         int plain = 1;
-        for (u64 at = (u64)(uintptr_t)p, end = at + bytes; at < end && plain; ) {
+        for (u64 at = (u64)(uintptr_t)p + off, end = at + bytes; at < end && plain; ) {
             MemoryInfo mi = { 0 }; u32 page;
             if (R_FAILED(svcQueryMemory(&mi, &page, at)) || !mi.size) break;
             if (mi.attr || mi.perm != Perm_Rw || mi.device_refcount || mi.ipc_refcount) plain = 0;
@@ -550,7 +557,8 @@ static void *plain_heap(size_t bytes) {
     }
     if (n) fprintf(stderr, "native: %d block%s of %zu KiB still the graphics driver's passed over%s\n", n, n == 1 ? "" : "s", bytes >> 10, p ? "" : ": none left");
     while (n) free(passed[--n]);
-    return p;
+    *raw = p;
+    return p ? (uint8_t *)p + off : NULL;
 }
 
 int rf_nx_guest_commit(uint32_t addr, size_t len) {
@@ -564,14 +572,14 @@ int rf_nx_guest_commit(uint32_t addr, size_t len) {
         uint32_t n = 1;
         while (c + n <= last && !chunk_on(c + n)) n++;
         const size_t bytes = (size_t)n * GUEST_CHUNK;
-        void *src = plain_heap(bytes);
+        void *raw, *src = plain_heap(bytes, (u64)(uintptr_t)(g_guest + (uint64_t)c * GUEST_CHUNK), &raw);
         Result res = src ? 0 : MAKERESULT(Module_Libnx, LibnxError_OutOfMemory);
         if (src) {
             memset(src, 0, bytes);
             res = svcMapProcessCodeMemory(own_process(), (u64)(uintptr_t)(g_guest + (uint64_t)c * GUEST_CHUNK), (u64)(uintptr_t)src, bytes);
             if (R_SUCCEEDED(res))
                 res = svcSetProcessMemoryPermission(own_process(), (u64)(uintptr_t)(g_guest + (uint64_t)c * GUEST_CHUNK), bytes, Perm_Rw);
-            else free(src);
+            else free(raw);
         }
         if (R_FAILED(res)) {
             u64 total, used; rf_nx_memory(&total, &used);
@@ -627,7 +635,8 @@ size_t rf_nx_fwrite(const void *src, size_t n, FILE *f) {
 uint8_t *rf_nx_guest_memory(size_t *size) {
     *size = (size_t)1 << 32;
     virtmemLock();
-    uint8_t *base = virtmemFindCodeMemory(*size, 0x10000);
+    uint8_t *base = virtmemFindCodeMemory(*size + BIG_PAGE, 0x10000);
+    if (base) base = (uint8_t *)(((uintptr_t)base + BIG_PAGE - 1) & ~(uintptr_t)(BIG_PAGE - 1));   /* (plain_heap) */
     VirtmemReservation *rv = base ? virtmemAddReservation(base, *size) : NULL;
     virtmemUnlock();
     if (!rv) { fprintf(stderr, "native: no address space for the 3DS's 4 GiB\n"); return NULL; }
@@ -895,22 +904,24 @@ static NxLib *load_elf(const char *path) {
         if (ph[i].p_type == PT_DYNAMIC) dyn = &ph[i];
     }
     span = (span + 0xfff) & ~0xfffull;
-    uint8_t *src = span ? plain_heap(span) : NULL;
-    if (!src || !dyn) { fclose(f); free(src); dl_fail("%s: no room (%llu MiB) or no dynamic section", path, (unsigned long long)(span >> 20)); return NULL; }
+    void *raw = NULL;
+    uint8_t *src = span ? plain_heap(span, 0, &raw) : NULL;
+    if (!src || !dyn) { fclose(f); free(raw); dl_fail("%s: no room (%llu MiB) or no dynamic section", path, (unsigned long long)(span >> 20)); return NULL; }
     memset(src, 0, span);
     for (int i = 0; i < eh->e_phnum; i++)
         if (ph[i].p_type == PT_LOAD && ph[i].p_filesz) {
             if (ph[i].p_offset + ph[i].p_filesz > (uint64_t)flen || fseek(f, (long)ph[i].p_offset, SEEK_SET) ||
-                fread(src + ph[i].p_vaddr, 1, ph[i].p_filesz, f) != ph[i].p_filesz) { fclose(f); free(src); dl_fail("%s: cut short", path); return NULL; }
+                fread(src + ph[i].p_vaddr, 1, ph[i].p_filesz, f) != ph[i].p_filesz) { fclose(f); free(raw); dl_fail("%s: cut short", path); return NULL; }
         }
     fclose(f);
 
     /* where it will run: free code space of its size */
     virtmemLock();
-    uint8_t *base = virtmemFindCodeMemory(span, 0x1000);
+    uint8_t *base = virtmemFindCodeMemory(span + BIG_PAGE, 0x1000);
+    if (base && big_pages()) base = (uint8_t *)(((uintptr_t)base + BIG_PAGE - 1) & ~(uintptr_t)(BIG_PAGE - 1));   /* (as src lies: plain_heap) */
     VirtmemReservation *rv = base ? virtmemAddReservation(base, span) : NULL;
     virtmemUnlock();
-    if (!rv) { free(src); dl_fail("%s: no address space for %llu MiB of code", path, (unsigned long long)(span >> 20)); return NULL; }
+    if (!rv) { free(raw); dl_fail("%s: no address space for %llu MiB of code", path, (unsigned long long)(span >> 20)); return NULL; }
 
     /* the dynamic section: its relocations and symbols, relocated for `base` while still in `src` */
     const Elf64_Rela *rela = NULL, *jmprel = NULL; size_t relasz = 0, jmpsz = 0;
@@ -944,7 +955,7 @@ static NxLib *load_elf(const char *path) {
             const uint32_t type = ELF64_R_TYPE(r[i].r_info), si = ELF64_R_SYM(r[i].r_info);
             if (type == R_AARCH64_RELATIVE) { *at = (uint64_t)(uintptr_t)base + (uint64_t)r[i].r_addend; continue; }
             if (type != R_AARCH64_ABS64 && type != R_AARCH64_GLOB_DAT && type != R_AARCH64_JUMP_SLOT) {
-                free(src); dl_fail("%s: relocation type %u is not handled", path, type); return NULL;
+                free(raw); dl_fail("%s: relocation type %u is not handled", path, type); return NULL;
             }
             uint64_t value = 0;
             if (syms && si) {
@@ -952,7 +963,7 @@ static NxLib *load_elf(const char *path) {
                 if (s->st_shndx != SHN_UNDEF) value = (uint64_t)(uintptr_t)base + s->st_value;
                 else {
                     void *fn = import(strs + s->st_name);
-                    if (!fn && ELF64_ST_BIND(s->st_info) != STB_WEAK) { free(src); dl_fail("%s: needs %s", path, strs + s->st_name); return NULL; }
+                    if (!fn && ELF64_ST_BIND(s->st_info) != STB_WEAK) { free(raw); dl_fail("%s: needs %s", path, strs + s->st_name); return NULL; }
                     value = (uint64_t)(uintptr_t)fn;
                 }
             }
@@ -964,7 +975,7 @@ static NxLib *load_elf(const char *path) {
     Handle proc = envGetOwnProcessHandle();
     if (proc == INVALID_HANDLE) proc = CUR_PROCESS_HANDLE;
     Result res = svcMapProcessCodeMemory(proc, (u64)(uintptr_t)base, (u64)(uintptr_t)src, span);
-    if (R_FAILED(res)) { free(src); dl_fail("%s: the code could not be mapped (0x%x)", path, res); return NULL; }
+    if (R_FAILED(res)) { free(raw); dl_fail("%s: the code could not be mapped (0x%x)", path, res); return NULL; }
     for (int i = 0; i < eh->e_phnum; i++) {
         if (ph[i].p_type != PT_LOAD) continue;
         const uint64_t lo = ph[i].p_vaddr & ~0xfffull, hi = (ph[i].p_vaddr + ph[i].p_memsz + 0xfff) & ~0xfffull;
@@ -980,7 +991,9 @@ static NxLib *load_elf(const char *path) {
     lib->strs = strs ? (const char *)((const uint8_t *)strs - src + base) : NULL;
     const char *slash = strrchr(path, '/');
     snprintf(lib->name, sizeof lib->name, "%s", slash ? slash + 1 : path);
-    fprintf(stderr, "native: %s loaded at %p (%llu MiB)\n", lib->name, (void *)base, (unsigned long long)(span >> 20));
+    PhysicalMemoryInfo pm = { 0 }; const Result pr = svcQueryPhysicalAddress(&pm, (u64)(uintptr_t)base);
+    char place[80] = ""; if (R_SUCCEEDED(pr)) snprintf(place, sizeof place, ", %s 2 MiB pages", ((pm.physical_address + ((u64)(uintptr_t)base - pm.virtual_address)) ^ (u64)(uintptr_t)base) & (BIG_PAGE - 1) ? "not in" : "fit for");
+    fprintf(stderr, "native: %s loaded at %p (%llu MiB%s)\n", lib->name, (void *)base, (unsigned long long)(span >> 20), place);
     return lib;
 }
 
@@ -1070,7 +1083,7 @@ int rf_nx_where(uintptr_t addr, char *out, size_t n) {
    with PWR_NX_SAMPLE_CALLS=1); every 10 s each thread's counts go to the log (sample: <count> <where> [< <caller>]...),
    for tools that know the functions' names (aarch64-none-elf-nm; nx-work/sampfn.py). */
 #define SAMPLE_SLOTS 16384
-#define SAMPLE_CALLS 5
+#define SAMPLE_CALLS 9
 #define SAMPLE_THREADS 3
 typedef struct { uintptr_t at[1 + SAMPLE_CALLS]; uint32_t n; } SampleSlot;
 static SampleSlot g_samples[SAMPLE_THREADS][SAMPLE_SLOTS];

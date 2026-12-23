@@ -347,7 +347,10 @@ uint32_t k_region_state(uint32_t addr) {
        The HUD's and menus' reader asks for every pointer it follows, on the GX worker (1.6% of a Switch's, waiting for the
        lock: 2026-12-22) */
     const int n = __atomic_load_n(&nregions, __ATOMIC_ACQUIRE);
-    for (int i = 0; i < n; i++) if (addr >= regions[i].base && addr - regions[i].base < __atomic_load_n(&regions[i].size, __ATOMIC_RELAXED)) return regions[i].state;
+    static int last;   /* (the one that held the last address, tried first: the readers stay in the heap) */
+    const int l = __atomic_load_n(&last, __ATOMIC_RELAXED);
+    if (l < n && addr >= regions[l].base && addr - regions[l].base < __atomic_load_n(&regions[l].size, __ATOMIC_RELAXED)) return regions[l].state;
+    for (int i = 0; i < n; i++) if (addr >= regions[i].base && addr - regions[i].base < __atomic_load_n(&regions[i].size, __ATOMIC_RELAXED)) { __atomic_store_n(&last, i, __ATOMIC_RELAXED); return regions[i].state; }
     return 0;
 }
 int k_region_list(uint32_t *base, uint32_t *size, uint32_t *state, int max) {

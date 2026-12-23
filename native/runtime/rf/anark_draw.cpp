@@ -83,6 +83,34 @@ int S16(u32 a) { return static_cast<std::int16_t>(rd16(a)); }
 u32 Resource(u32 id) { return rd32(kResources + (id & 0xffff) * 4); }
 
 struct Element { u32 inst, parent, rec, def, flags, button, key; int layer; };
+// a map by address (never 0) for the walks below: a table kept from one use to the next, cleared by counting up. The
+// standard library's, made and freed an entry at a time for some hundred elements three times a frame, were most of the 2%
+// of the Switch's GX thread and 7% of its main thread the walks took (2026-12-22)
+class AddrMap {
+public:
+    struct Cell { u32 first = 0, use = 0; std::size_t second = 0; };
+    void clear() { n = 0; if (!++now) { for (Cell& x : cells) x.use = 0; now = 1; } }
+    bool emplace(u32 key, std::size_t value) {   // false: there already (as it was)
+        if (cells.empty() || n * 2 >= cells.size()) grow();
+        Cell& x = place(key);
+        if (x.use == now) return false;
+        x = Cell{key, now, value}; n++;
+        return true;
+    }
+    const Cell* find(u32 key) { if (cells.empty()) return end(); const Cell& x = place(key); return x.use == now ? &x : end(); }
+    static const Cell* end() { return nullptr; }
+private:
+    Cell& place(u32 key) {
+        const std::size_t mask = cells.size() - 1;
+        for (std::size_t i = (key * 0x9E3779B1u) >> 12 & mask;; i = (i + 1) & mask) if (cells[i].use != now || cells[i].first == key) return cells[i];
+    }
+    void grow() {
+        std::vector<Cell> old(cells.empty() ? 1024 : cells.size() * 2);
+        old.swap(cells);
+        for (const Cell& x : old) if (x.use == now) place(x.first) = x;
+    }
+    std::vector<Cell> cells; u32 now = 1; std::size_t n = 0;
+};
 
 // every element of a movie (depth-first), with the nearest symbol (0xC7) above it
 // Each instance once (2026-12-08, the user's MODs screen with 65 MODs: with the cursor on the equipped slots, two of the
@@ -90,12 +118,12 @@ struct Element { u32 inst, parent, rec, def, flags, button, key; int layer; };
 // equipped slots and the grid's first cells, later in its order, were never reached: not drawn)
 void Walk(u32 root, int layer, std::vector<Element>& out) {
     struct Item { u32 inst, parent, button; };
-    std::vector<Item> stack{{root, 0, 0}};
-    thread_local std::unordered_set<u32> seen;
-    seen.clear();
+    thread_local std::vector<Item> stack;
+    thread_local AddrMap seen;
+    seen.clear(); stack.clear(); stack.push_back({root, 0, 0});
     while (!stack.empty() && out.size() < 6000) {
         const Item it = stack.back(); stack.pop_back();
-        if (!Heap(it.inst) || !seen.insert(it.inst).second) continue;
+        if (!Heap(it.inst) || !seen.emplace(it.inst, 0)) continue;
         const u32 rec = rd32(it.inst);
         if (!Heap(rec) || rd32(rec + 4) != it.inst) continue;
         Element e{};
@@ -675,7 +703,7 @@ void AssignMasks(const std::vector<Element>& elements, std::vector<RfAnarkQuad>&
         mask_quads.push_back(tmp[0]);
     }
     if (!masks.empty()) {
-        std::unordered_map<u32, u32> parent_of;
+        thread_local AddrMap parent_of; parent_of.clear();
         for (const Element& e : elements) parent_of.emplace(e.inst, e.parent);
         for (std::size_t k = movie_from; k < quads.size(); k++) {
             RfAnarkQuad& q = quads[k];
@@ -683,7 +711,7 @@ void AssignMasks(const std::vector<Element>& elements, std::vector<RfAnarkQuad>&
             for (int depth = 0; a && depth < 64; depth++) {
                 const auto it = parent_of.find(a);
                 if (it == parent_of.end()) break;
-                a = it->second;
+                a = static_cast<u32>(it->second);
                 for (const Mask& m : masks) {
                     if (m.parent != a) continue;
                     if (!q.masked) { std::memcpy(q.mask, m.b, sizeof q.mask); q.masked = m.index + 1; }
@@ -705,7 +733,7 @@ void AssignMasks(const std::vector<Element>& elements, std::vector<RfAnarkQuad>&
 // as before, or their number the same for 0.9 ms (they really went), 3 ms at most. lost: how many fewer it then is.
 struct LastRead { int shown = 0, lacks = 0; };   // (lacks: shown ones this movie's list lacks for good)
 thread_local std::unordered_map<u32, LastRead> movies_read;   // (by slot)
-bool ReadMovie(u32 slot, u32 scene, int layer, std::vector<Element>& elements, std::unordered_map<u32, std::size_t>& by_node, std::vector<std::size_t>& order, int* lost = nullptr) {
+bool ReadMovie(u32 slot, u32 scene, int layer, std::vector<Element>& elements, AddrMap& by_node, std::vector<std::size_t>& order, int* lost = nullptr) {
     thread_local std::vector<char> in;
     using Clock = std::chrono::steady_clock;
     const u32 head = rd32(scene + 4);
@@ -776,7 +804,7 @@ extern "C" int ff_anark_touch_quads(RfAnarkQuad* out, int max) {
     // presenting one)
     thread_local std::vector<Element> elements;
     thread_local std::vector<RfAnarkQuad> quads;
-    std::unordered_map<u32, std::size_t> by_node;
+    thread_local AddrMap by_node; by_node.clear();
     thread_local std::vector<std::size_t> order;
     quads.clear();
     int counts = 0;
@@ -1080,7 +1108,7 @@ extern "C" int ff_anark_top_quads(RfAnarkQuad* out, int max) {
     constexpr u32 kShownOnTop = 0x00010001u;
     thread_local std::vector<Element> elements;
     thread_local std::vector<RfAnarkQuad> quads;
-    std::unordered_map<u32, std::size_t> by_node;
+    thread_local AddrMap by_node; by_node.clear();
     thread_local std::vector<std::size_t> order;
     quads.clear();
     half_w = 200.f; persp_f = 120.f / std::tan(20.f * 3.14159265f / 180.f);

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <cstddef>
 #include <string>
@@ -92,12 +93,28 @@ bool ForceInterp(uint32_t pc) {
     for (int i = 0; i < interp_count; i++) if (pc >= interp_ranges[i].lo && pc < interp_ranges[i].hi) return true;
     return false;
 }
+
+/// The functions run last, by where they start: the game's calls and returns all come through rt_run, and arm_handlers has 8
+/// bytes for each of its instructions, 15 MB, so nearly every look there waited for memory: 9% of the game's thread on the
+/// Switch (Federation Force's mission, 2026-12-22). An entry: the pc (bit 0: Thumb) and the handler's distance from
+/// near_base. In pairs: the other of a pair holds what this one pushed out. Hooked functions have bit 1 set too, which no pc
+/// looked for has, so rt_run looks for hooks only on its slow path. Whatever changes the handlers or the hooks empties it (NearForget).
+constexpr uint32_t kNear = 32768;   // (a mission's frame: 51,000 calls and returns to 7,800 places; with 16384 5.5% missed, with this 3.6%, 2% being hooks)
+std::atomic<uint64_t> recent[kNear];
+std::atomic<uint32_t> near_changes;
+uintptr_t near_base;   // the lowest handler (0: not used)
+inline uint32_t NearSlot(uint32_t key) { return (key >> 2) & (kNear - 1); }
+void NearForget() {   // (each slot with a pc that is never looked for there)
+    near_changes.fetch_add(1);
+    for (uint32_t i = 0; i < kNear; i++) recent[i].store(static_cast<uint64_t>((i ^ 2) << 2) << 32, std::memory_order_relaxed);
+}
 }  // namespace (reopened below)
 // (a test) from now on all of the game's code on the fallback interpreter, as PWR_INTERP=all (rf/ff_patches.cpp, with
 // rt_watch_set: who reads a field of an object found while the game runs)
 extern "C" void rt_interp_all_now(void) {
     ForceInterp(0);
     if (interp_count < 16) interp_ranges[interp_count++] = {0, 0xFFFFFFFFu};
+    NearForget();
 }
 namespace {
 
@@ -240,12 +257,14 @@ int InterpretUntilKnown(CPU* c, RfAot::Ctx& ctx) {
 extern "C" void rt_set_call_hook(uint32_t pc, void (*fn)(CPU*)) {
     hook_fn = fn;
     hook_pc = fn ? pc : 0xFFFFFFFFu;
+    NearForget();
 }
 // another hook (on an ARM function's entry); 0 when the table is full. Set before the game runs the function.
 extern "C" int rt_add_call_hook(uint32_t pc, void (*fn)(CPU*)) {
     if (hook_count == kMaxHooks || !fn) return 0;
     hook_pcs[hook_count] = pc; hook_fns[hook_count] = fn; hook_count++;
     hook_bits |= 1ull << ((pc >> 2) & 63);
+    NearForget();
     return 1;
 }
 
@@ -313,6 +332,13 @@ extern "C" int rt_module_load(const char* path) {
             ++entries;
         }
     }
+    near_base = UINTPTR_MAX;
+    uintptr_t top = 0;
+    const auto span = [&](RfAot::Handler h) { if (h) { near_base = std::min(near_base, reinterpret_cast<uintptr_t>(h)); top = std::max(top, reinterpret_cast<uintptr_t>(h)); } };
+    for (const RfAot::Handler h : arm_handlers) span(h);
+    for (const auto& t : thumb_handlers) span(t.second);
+    if (top < near_base || top - near_base > UINT32_MAX) near_base = 0;
+    NearForget();
     pages.resize(1u << 20);
     for (uint32_t i = 0; i < (1u << 20); ++i) {
         pages[i] = g_mem + (static_cast<size_t>(i) << 12);
@@ -391,6 +417,7 @@ extern "C" void rt_code_changed(uint32_t base, const uint8_t* original, uint32_t
                                 uint32_t modded_size) {
     if (!module) return;
     code_modded = true;
+    NearForget();
     std::vector<uint32_t> changed;
     for (uint32_t a = module->text_base; a + 4 <= module->text_base + module->text_size; a += 4) {
         const uint32_t at = a - base;
@@ -464,15 +491,37 @@ extern "C" void rt_run(CPU* c) {
         ctx.budget = k_preempt_take() ? 0 : kSlice;
         ctx.exit = RfAot::Exit::Branch;
         RfAot::Handler handler;
-        while ((handler = Lookup(ctx.r[15], ctx.thumb)) != nullptr) {
-            if (ctx.r[15] == hook_pc && !ctx.thumb) {
-                hook_fn(c);
-                if (k_abandoned()) {   // the hook waited (gsp.c) while a save state was loaded
-                    return;
+        for (;;) {
+            const uint32_t key = ctx.r[15] | ctx.thumb, slot = NearSlot(key);
+            uint64_t e = recent[slot].load(std::memory_order_relaxed);
+            if (static_cast<uint32_t>(e >> 32) != key) e = recent[slot ^ 1].load(std::memory_order_relaxed);
+            if (static_cast<uint32_t>(e >> 32) == key) {
+                handler = reinterpret_cast<RfAot::Handler>(near_base + static_cast<uint32_t>(e));
+            } else {
+                const uint32_t changes = near_changes.load();
+                bool hooked = false, known = false;
+                for (const uint32_t at : {slot, slot ^ 1}) {   // (a hooked one seen before)
+                    e = recent[at].load(std::memory_order_relaxed);
+                    if (static_cast<uint32_t>(e >> 32) == (key | 2) && !ctx.thumb) { known = true; handler = reinterpret_cast<RfAot::Handler>(near_base + static_cast<uint32_t>(e)); break; }
                 }
-            }
-            if ((hook_bits >> ((ctx.r[15] >> 2) & 63)) & 1 && !ctx.thumb) {
-                for (int i = 0; i < hook_count; i++) if (hook_pcs[i] == ctx.r[15]) hook_fns[i](c);
+                if (!known && (handler = Lookup(ctx.r[15], ctx.thumb)) == nullptr) {
+                    break;
+                }
+                if (ctx.r[15] == hook_pc && !ctx.thumb) {
+                    hooked = true;
+                    hook_fn(c);
+                    if (k_abandoned()) {   // the hook waited (gsp.c) while a save state was loaded
+                        return;
+                    }
+                }
+                if ((hook_bits >> ((ctx.r[15] >> 2) & 63)) & 1 && !ctx.thumb) {
+                    for (int i = 0; i < hook_count; i++) if (hook_pcs[i] == ctx.r[15]) { hooked = true; hook_fns[i](c); }
+                }
+                if (!known && near_base && interp_count == 0) {
+                    recent[slot ^ 1].store(recent[slot].load(std::memory_order_relaxed), std::memory_order_relaxed);
+                    recent[slot].store(static_cast<uint64_t>(key | (hooked ? 2 : 0)) << 32 | static_cast<uint32_t>(reinterpret_cast<uintptr_t>(handler) - near_base), std::memory_order_relaxed);
+                    if (near_changes.load() != changes) NearForget();   // (changed meanwhile)
+                }
             }
             handler(ctx);
             if (ctx.exit != RfAot::Exit::Branch || ctx.ticks >= ctx.budget) {

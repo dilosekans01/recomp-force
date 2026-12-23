@@ -321,9 +321,19 @@ void vgl_swap_interval(int interval) {
 }
 
 void pica_gl_gpu_mark(const char *what);   /* pica_gl.c: PWR_GL_GPU_MAP */
+/* On the Switch the picture's calls under OpenGL's lock in stretches, not one by one: at each the lock went over to the GX
+   thread and back, each waking the other, 3.5% of that thread (2026-12-22). (After pica_gl.c's scan-out lock, never before.) */
+#ifdef __SWITCH__
+#define GL_STRETCH(name) const int name = rf_gl_lock()
+#define GL_STRETCH_END(name) rf_gl_unlock(&name)
+#else
+#define GL_STRETCH(name) ((void)0)
+#define GL_STRETCH_END(name) ((void)0)
+#endif
 void vgl_frame(const VglFrame *f) {
     const float W = (float)f->w, H = (float)f->h;
     if (f->w < 1 || f->h < 1) return;
+    GL_STRETCH(start);
     glBindVertexArray(vao);
     glBindBuffer(GL_UNIFORM_BUFFER, ubo);
     glBufferData(GL_UNIFORM_BUFFER, UBO_SIZE, NULL, GL_STREAM_DRAW); ubo_off = 0;   /* last frame's slices stay its own */
@@ -334,9 +344,12 @@ void vgl_frame(const VglFrame *f) {
     const Tex *st = &tex_top, *sb = &tex_bot;
     glDisable(GL_BLEND);
     pica_gl_gpu_mark("presenter: screens turned");
+    GL_STRETCH_END(start);
     {   /* the screens at the internal resolution where the renderer made them; its next copies wait for this frame's use */
         pica_gl_scan_lock(1);
+        GL_STRETCH(turn);
         const Tex *ht = hi_screen(0, f->scan_top, TOP_W), *hb = hi_screen(1, f->scan_bottom, BOT_W);
+        GL_STRETCH_END(turn);
         /* the decoded screens only where there is no such copy: uploading both for every picture held OpenGL's lock 4% of the
            time on a Switch, the GX thread waiting for it (2026-12-22) */
         if (!ht) { if (f->decode_top) f->decode_top(); tex_upload(&tex_top, f->top); }
@@ -352,6 +365,7 @@ void vgl_frame(const VglFrame *f) {
     for (int a = 0; a < RF_ATLAS_COUNT; a++) satlas[a] = f->mf && f->mf->count ? hud_atlas_tex(a) : NULL;
     VidRect rt = f->rt, rb = f->rb;
     /* the screens' passes: alpha comes from the source (the screens write 1), color blends by it, as video.c's pipelines */
+    GL_STRETCH(picture);
     glDisable(GL_BLEND);
     const int fsr = f->filter == 3 && prog_easu && prog_rcas;
     if (fsr) { fsr_upscale(0, st, &rt); fsr_upscale(1, sb, &rb); }
@@ -394,6 +408,7 @@ void vgl_frame(const VglFrame *f) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glViewport(0, 0, f->w, f->h);
     pica_gl_gpu_mark("presenter: overlay");
+    GL_STRETCH_END(picture);
     rf_overlay_gl_draw((uint32_t)f->w, (uint32_t)f->h);
     pica_gl_gpu_mark("-");
     {   /* PWR_GL_SHOT=<s>,<s>,...: the window's picture at those seconds from the first frame, as user/gl-shot-<s>.ppm (tests) */

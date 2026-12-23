@@ -2499,6 +2499,11 @@ void pica_gl_scan_shown(GLsync shown) {   /* the presenter, under the lock (flus
     scan_shown = shown;
 }
 void pica_gl_scanout_invalidate(uint32_t start, uint32_t end) {   /* a GX operation wrote guest bytes in [start, end) */
+    /* (only this thread, the GX worker, changes them: without the lock when none is touched, which is nearly always; the
+       presenter holds it while it copies the bottom screen's pixels, 0.3 ms a frame of waiting on a Switch) */
+    int hit = 0;
+    for (int i = 0; i < MAX_SCAN; i++) hit |= scans[i].valid && start < scans[i].end && scans[i].addr < end;
+    if (!hit) return;
     pthread_mutex_lock(&scan_lock);
     for (int i = 0; i < MAX_SCAN; i++) if (scans[i].valid && start < scans[i].end && scans[i].addr < end) scans[i].valid = 0;
     pthread_mutex_unlock(&scan_lock);
