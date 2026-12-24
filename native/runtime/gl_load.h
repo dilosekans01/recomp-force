@@ -48,6 +48,7 @@
     X(void, glActiveTexture, (GLenum texture)) \
     X(void, glTexImage2D, (GLenum target, GLint level, GLint internalformat, GLsizei w, GLsizei h, GLint border, GLenum format, GLenum type, const void *pixels)) \
     X(void, glTexSubImage2D, (GLenum target, GLint level, GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, const void *pixels)) \
+    X(void, glCompressedTexImage2D, (GLenum target, GLint level, GLenum internalformat, GLsizei w, GLsizei h, GLint border, GLsizei size, const void *data)) \
     X(void, glTexParameteri, (GLenum target, GLenum pname, GLint param)) \
     X(void, glTexParameterf, (GLenum target, GLenum pname, GLfloat param)) \
     X(void, glTexParameterfv, (GLenum target, GLenum pname, const GLfloat *params)) \
@@ -162,6 +163,7 @@ RF_GL_FUNCS(X)
 #define glActiveTexture rf_glActiveTexture
 #define glTexImage2D rf_glTexImage2D
 #define glTexSubImage2D rf_glTexSubImage2D
+#define glCompressedTexImage2D rf_glCompressedTexImage2D
 #define glTexParameteri rf_glTexParameteri
 #define glTexParameterf rf_glTexParameterf
 #define glTexParameterfv rf_glTexParameterfv

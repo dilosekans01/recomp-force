@@ -45,6 +45,12 @@ int rf_nx_guest_present(uint32_t addr);               /* 1 when memory is behind
 /* The game's end: the clocks put back and the whole program ended at once, its threads with it (back to the HOME
    menu). Does not return. */
 void rf_nx_game_end(void);
+/* The program started again by rf_nx_game_end, as the game's Restart and Open the launcher ask (`arg`: --direct,
+   --launcher). The system starts the running application again: a HOME menu forwarder is this game; started from
+   Sphaira or the homebrew menu, that comes back instead, and the next start takes the argument. */
+void rf_nx_again(const char *arg);
+/* 1 when the minus button is held as the program starts: the launcher in place of Skip the launcher */
+int rf_nx_minus_held(void);
 /* A [memory] line in the log: the heap (all of it, what malloc took from it and what it holds now), at `when` */
 void rf_nx_memory_line(const char *when);
 /* The memory this program may use and what it uses now, in bytes */

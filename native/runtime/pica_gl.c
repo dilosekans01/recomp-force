@@ -1070,20 +1070,53 @@ static void tex_upload(Tex *t) {
 
 /* a texture pack's replacement once its PNG has loaded (rf/textures.cpp): level 0 from it, the levels below by the driver,
    down past the game's own by its scale */
+/* BC7 blocks (a pack in one file, bc7_pack.h), its own levels: nothing to unpack, a quarter of the memory. At most
+   REP_BYTES of them between two frames: a door brings dozens of textures at once, and the game's own show meanwhile */
+#define REP_BYTES (3u << 20)
+static double rep_since; static uint32_t rep_sent;
+static int bc7_ok;   /* the driver has it (pica_gl_init) */
+static int rep_wait(uint32_t bytes) {
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); const double now = (double)ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6;
+    if (now - rep_since > 12) { rep_since = now; rep_sent = 0; }
+    if (rep_sent && rep_sent + bytes > REP_BYTES) return 1;
+    rep_sent += bytes; return 0;
+}
+static uint32_t bc7_size(uint32_t w, uint32_t h) { return ((w + 3) / 4) * ((h + 3) / 4) * 16; }
+static GLuint tex_new_bc7(uint32_t w, uint32_t h, int levels, const uint8_t *b) {
+    GLuint t; glGenTextures(1, &t);
+    bind_scratch(t);
+    for (int l = 0; l < levels; l++) {
+        const uint32_t lw = w >> l ? w >> l : 1, lh = h >> l ? h >> l : 1;
+        glCompressedTexImage2D(GL_TEXTURE_2D, l, 0x8E8C /* GL_COMPRESSED_RGBA_BPTC_UNORM */, (GLsizei)lw, (GLsizei)lh, 0, (GLsizei)bc7_size(lw, lh), b);
+        b += bc7_size(lw, lh);
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, levels - 1);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    return t;
+}
 static void tex_replace(Tex *t) {
     void *staged = NULL; const uint8_t *px; uint32_t rw, rh;
     const int r = rf_texture_take(t->rep_key, 0, &staged, &px, &rw, &rh);
     if (r < 0) { t->rep_key = 0; return; }
     if (r == 0 || !rw || !rh) return;
+    const int bc7 = rf_texture_bc7(t->rep_key);
+    if (bc7 && rep_wait(bc7_size(rw, rh))) return;
     int extra = 0; while (extra < 6 && (t->w << (extra + 1)) <= rw && (t->h << (extra + 1)) <= rh) extra++;
     int levels = 1; while (levels < t->levels + extra && (rw >> levels) >= 1 && (rh >> levels) >= 1) levels++;
-    t->rep = tex_new(rw, rh, 0, levels);   /* (bound on the upload unit) */
-    if (t->glyph_sheet) {   /* the device's face-button icons, at the pack's size */
-        uint8_t *c = scratch((size_t)rw * rh * 4);
-        if (c) { memcpy(c, px, (size_t)rw * rh * 4); rf_glyph_patch(t->glyph_sheet, c, rw, rh); px = c; }
+    if (bc7 && !t->glyph_sheet) { if (levels > bc7) levels = bc7; t->rep = tex_new_bc7(rw, rh, levels, px); }
+    else {
+        t->rep = tex_new(rw, rh, 0, levels);   /* (bound on the upload unit) */
+        if (t->glyph_sheet) {   /* the device's face-button icons, at the pack's size */
+            uint8_t *c = scratch((size_t)rw * rh * 4);
+            if (c) {
+                if (bc7) rf_bc7_decode(px, rw, rh, c); else memcpy(c, px, (size_t)rw * rh * 4);
+                rf_glyph_patch(t->glyph_sheet, c, rw, rh); px = c;
+            } else if (bc7) { tex_delete(&t->rep); t->rep_key = 0; return; }
+        }
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)rw, (GLsizei)rh, GL_RGBA, GL_UNSIGNED_BYTE, px);
+        if (levels > 1) glGenerateMipmap(GL_TEXTURE_2D);
     }
-    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)rw, (GLsizei)rh, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    if (levels > 1) glGenerateMipmap(GL_TEXTURE_2D);
     rf_texture_done(t->rep_key);
     t->rep_extra = extra;
     g_vk_tex_uploads++;
@@ -1832,6 +1865,8 @@ int pica_gl_init(void) {
             if (!force) fprintf(stderr, "pica_gl: glClipControl: a test point's depth was %.3f, not 0.250: OpenGL's depth range instead (%.3f)\n", z, z2);
         } else if (z < 0 && !force) fprintf(stderr, "pica_gl: glClipControl: its depth could not be tested\n");
     }
+    bc7_ok = (rf_gl_version() >= 42 || rf_gl_has("GL_ARB_texture_compression_bptc") || rf_gl_has("GL_EXT_texture_compression_bptc")) && !getenv("PWR_NO_BC7");
+    if (bc7_ok) rf_textures_accept_bc7();
     if (rf_gl_version() >= 46 || rf_gl_has("GL_EXT_texture_filter_anisotropic") || rf_gl_has("GL_ARB_texture_filter_anisotropic")) {
         GLint most = 1; glGetIntegerv(0x84FF /* GL_MAX_TEXTURE_MAX_ANISOTROPY */, &most); max_aniso = most > 1 ? (float)most : 1;
     }

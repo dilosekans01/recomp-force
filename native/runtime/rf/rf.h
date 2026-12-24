@@ -47,6 +47,7 @@ const char *rf_settings_file(void);    /* settings.ini */
 
 /* recomp-force's exit code asking the launcher to start it again (the overlay's Restart) */
 #define RF_EXIT_RESTART 75
+#define RF_EXIT_LAUNCHER 76   /* the game's menu: Open the launcher (the Switch) */
 
 /* ---- Discord Rich Presence (discord.cpp; the Game tab's setting). Not in the Android app. ---- */
 void rf_discord_start(int launcher);         /* the connection to the Discord app: the launcher's ("In the launcher") or the game's */
@@ -353,6 +354,12 @@ void rf_textures_set_stager(void *(*make)(const uint8_t *rgba, uint32_t w, uint3
    the pixels only (the caller uploads them; always when !want_staged), 0 while loading or being prepared, -1 when it
    cannot be read */
 int  rf_texture_take(uint64_t key, int want_staged, void **staged, const uint8_t **rgba, uint32_t *w, uint32_t *h);
+/* A pack in one file (bc7_pack.h) holds BC7 blocks. A renderer that uploads those as they are says so once
+   (rf_textures_accept_bc7, before the game draws); then what rf_texture_take gives for one is its levels in a row, and
+   rf_texture_bc7 says how many (0: RGBA rows as ever). rf_bc7_decode: the first level's pixels. */
+void rf_textures_accept_bc7(void);
+int  rf_texture_bc7(uint64_t key);
+void rf_bc7_decode(const uint8_t *blocks, uint32_t w, uint32_t h, uint8_t *rgba);
 void rf_texture_done(uint64_t key);          /* uploaded: the pixels may go */
 /* A copy of the replacement's RGBA rows (pica_vk's order: bottom-up), malloc'd for the caller: 1, 0 while loading, -1
    when it cannot be read (gui_assets.cpp: the game's atlases) */

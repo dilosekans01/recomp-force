@@ -109,14 +109,15 @@ void RefreshControls() {
         s.rows.push_back({c, ff ? FfLabels[c] : input_control_label(c), text});
     }
     s.rows.push_back({Home, "Home", "Not set"});
-    s.rows.push_back({CirclePad, g_samus_returns ? "Circle Pad" : "Circle Pad: Move", "Gamepad left stick (and the arrow keys)"});
+    s.rows.push_back({CirclePad, g_samus_returns ? "Circle Pad" : "Circle Pad: Move", MSR::SwitchMenu() ? "Left stick" : "Gamepad left stick (and the arrow keys)"});
     // Federation Force: the right stick is a New 3DS's C-Stick (ir.c, as a Circle Pad Pro)
-    s.rows.push_back({CStick, g_samus_returns ? "C-Stick" : "C-Stick: Free Aim", g_samus_returns ? "Not set" : "Gamepad right stick"});
+    s.rows.push_back({CStick, g_samus_returns ? "C-Stick" : "C-Stick: Free Aim", g_samus_returns ? "Not set" : MSR::SwitchMenu() ? "Right stick" : "Gamepad right stick"});
     for (int i = 0; i < COMBO_COUNT; ++i) {
         input_combo_text(i, text, sizeof text);
         s.combos[i] = text;
         s.rows.push_back({ComboRow + i, i == COMBO_SAVE ? "Quick save" : "Quick load",
-                          std::string(i == COMBO_SAVE ? "Key F5" : "Key F8") + (text[0] ? std::string(", Gamepad ") + text : "")});
+                          MSR::SwitchMenu() ? std::string(text[0] ? text : "Not set")
+                                              : std::string(i == COMBO_SAVE ? "Key F5" : "Key F8") + (text[0] ? std::string(", Gamepad ") + text : "")});
     }
     s.capturing = capturing >= 0 ? capturing : combo_capturing >= 0 ? ComboRow + combo_capturing : -1;
     s.combo_until = combo_until;
@@ -484,6 +485,10 @@ extern "C" void rf_overlay_start(int fullscreen, int resolution, int vsync, int 
     launched.stereo_option = true;
     launched.ultrawide_option = true;
     launched.deck_preset = SteamDeck();
+    if (MSR::SwitchMenu()) {   // the Switch's menu (overlay.h): what its screen and graphics have
+        launched.max_resolution = 3;
+        launched.stereo_option = launched.ultrawide_option = launched.renderer_option = false;
+    }
     emulator = launched;
     O().SetEmulatorSettings(emulator);
     LoadControls();
@@ -785,6 +790,10 @@ extern "C" void rf_overlay_frame(void) {
         case Kind::Restart:
             rf_settings_save();
             main_exit(RF_EXIT_RESTART);
+            break;
+        case Kind::QuitToLauncher:   // (the Switch's Open the launcher)
+            rf_settings_save();
+            main_exit(RF_EXIT_LAUNCHER);
             break;
         case Kind::LauncherPlay:
         case Kind::LauncherBuild:

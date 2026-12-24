@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <fstream>
 #include <list>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -31,6 +32,9 @@
 #ifdef RF_HAVE_PNG
 #include <png.h>
 #endif
+#define BCDEC_IMPLEMENTATION
+#define BCDEC_STATIC
+#include "bc7_pack.h"
 
 namespace {
 
@@ -191,6 +195,9 @@ fs::path FromUtf8(const char* s) { return fs::path(std::u8string(reinterpret_cas
 // ---- the packs ----
 std::vector<fs::path> packs;
 std::unordered_map<u64, fs::path> files;   // hash -> PNG, the first pack to name it
+std::vector<std::unique_ptr<Bc7Pack>> bc7_packs;   // packs in one file (bc7_pack.h): their textures' `files` name that file
+std::unordered_map<u64, std::pair<Bc7Pack*, Bc7Pack::Entry>> bc7_files;
+std::atomic<bool> take_bc7{false};         // the renderer uploads BC7 blocks as they are (rf_textures_accept_bc7)
 std::unordered_map<u64, std::size_t> file_pack;   // hash -> its pack's place in the list (0: the first, which wins)
 
 // The prologue's nine pictures (512x256 RGB8, #20): the game writes 400 of their 512 columns and leaves the rest as
@@ -238,6 +245,7 @@ enum class State { Idle, Queued, Ready, Failed };
 struct Image {
     State state = State::Idle;
     u32 w = 0, h = 0;
+    int bc7 = 0;                 // rgba holds that many levels of BC7 blocks in place of pixels
     std::vector<u8> rgba;
     bool uploaded = false;
     void* staged = nullptr;      // its upload prepared by a worker (pica_vk.c's stager) until the GX thread takes it
@@ -263,7 +271,11 @@ constexpr std::size_t StageBudget = 256u << 20;
 bool sync_find = false;                    // PWR_TEXPACK_SYNC=1: legacy hashes on the GX thread, no stager (as before)
 std::list<u64> kept;                       // uploaded images still in memory, oldest first
 std::size_t kept_bytes = 0;
+#ifdef __SWITCH__
+constexpr std::size_t KeptBudget = 32u << 20;   // (its memory is short, and its packs are read again in a few ms)
+#else
 constexpr std::size_t KeptBudget = 512u << 20;
+#endif
 std::vector<std::thread> workers;
 std::atomic<unsigned> loaded{0}, failed{0}, shrunk{0};
 // The menu's "Texture pack size" (settings.ini [native] texture_detail: 1 full, 2 half, 4 quarter), read when the packs
@@ -304,6 +316,29 @@ bool DecodePng(const fs::path& path, Image& out) {
     (void)path; (void)out;
     return false;
 #endif
+}
+
+// A texture of a pack in one file: its blocks as they are (whole: false), or the first level's pixels where those are needed.
+// halvings: the "Texture pack size" setting, that many of its largest levels left out
+bool ReadBc7(const std::pair<Bc7Pack*, Bc7Pack::Entry>& from, bool pixels, unsigned halvings, Image& out) {
+    const Bc7Pack::Entry& e = from.second;
+    std::vector<u8> blocks;
+    if (!from.first->Read(e, blocks)) return false;
+    u32 w = e.w, h = e.h;
+    int levels = e.levels;
+    std::size_t skip = 0;
+    for (; halvings && levels > 1 && w / 2 >= e.own_w && h / 2 >= e.own_h; --halvings, --levels, w /= 2, h /= 2) skip += Bc7Pack::LevelSize(w, h);
+    out.w = w;
+    out.h = h;
+    if (pixels) {
+        out.rgba.resize(std::size_t{w} * h * 4);
+        Bc7Pack::Decode(blocks.data() + skip, w, h, out.rgba.data());
+    } else {
+        if (skip) blocks.erase(blocks.begin(), blocks.begin() + static_cast<std::ptrdiff_t>(skip));
+        out.rgba = std::move(blocks);
+        out.bc7 = levels;
+    }
+    return true;
 }
 
 // A dumped texture's PNG, through memory (the path may not be in the system's code page) and a temporary name (a game
@@ -461,11 +496,13 @@ void Worker() {
         }
         if (image.state != State::Queued) continue;
         const fs::path path = files[key];
+        const auto bc7 = bc7_files.find(key);
         const bool stage = stage_make && staged_bytes < StageBudget;
         guard.unlock();
         Image decoded;
-        const bool ok = DecodePng(path, decoded);
-        if (ok && detail_halvings) {
+        const bool packed = bc7 != bc7_files.end();
+        const bool ok = packed ? ReadBc7(bc7->second, !take_bc7, detail_halvings, decoded) : DecodePng(path, decoded);
+        if (ok && !packed && detail_halvings) {
             u32 min_w, min_h;
             OriginalSize(path, min_w, min_h);
             if (Shrink(decoded, min_w, min_h, detail_halvings)) shrunk++;
@@ -475,6 +512,7 @@ void Worker() {
         if (ok) {
             image.w = decoded.w;
             image.h = decoded.h;
+            image.bc7 = decoded.bc7;
             image.rgba = std::move(decoded.rgba);
             image.state = State::Ready;
             if (staged) { image.staged = staged; staged_bytes += image.rgba.size(); }
@@ -520,6 +558,20 @@ extern "C" int rf_textures_add_pack(const char* dir) {
          it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (ec || !it->is_regular_file(ec)) continue;
         const std::string name = Utf8(it->path().filename());
+        if (name == "textures.bc7") {
+            auto pack = std::make_unique<Bc7Pack>();
+            if (!pack->Open(it->path())) {
+                std::fprintf(stderr, "rf: %s could not be read as a texture pack\n", Utf8(it->path()).c_str());
+                continue;
+            }
+            for (const auto& [hash, entry] : pack->entries) {
+                if (!files.emplace(hash, it->path()).second) continue;
+                file_pack[hash] = packs.size();
+                bc7_files.emplace(hash, std::make_pair(pack.get(), entry));
+            }
+            bc7_packs.push_back(std::move(pack));
+            continue;
+        }
         if (name == "pack.json" && static_cast<std::size_t>(it.depth()) < depth) {
             config = it->path();
             depth = static_cast<std::size_t>(it.depth());
@@ -715,14 +767,25 @@ extern "C" int rf_texture_copy(uint64_t key, uint8_t** rgba, uint32_t* w, uint32
     if (image.state == State::Failed) return -1;
     if (image.state == State::Idle) Request(key);
     if (image.state != State::Ready || image.rgba.empty()) return 0;
-    auto* copy = static_cast<uint8_t*>(std::malloc(image.rgba.size()));
+    auto* copy = static_cast<uint8_t*>(std::malloc(std::size_t{image.w} * image.h * 4));
     if (!copy) return -1;
-    std::memcpy(copy, image.rgba.data(), image.rgba.size());
+    if (image.bc7) Bc7Pack::Decode(image.rgba.data(), image.w, image.h, copy);
+    else std::memcpy(copy, image.rgba.data(), image.rgba.size());
     *rgba = copy;
     *w = image.w;
     *h = image.h;
     return 1;
 }
+
+extern "C" void rf_textures_accept_bc7(void) { take_bc7 = true; }
+
+extern "C" int rf_texture_bc7(uint64_t key) {
+    std::lock_guard<std::mutex> guard(lock);
+    const auto it = images.find(key);
+    return it == images.end() ? 0 : it->second.bc7;
+}
+
+extern "C" void rf_bc7_decode(const uint8_t* blocks, uint32_t w, uint32_t h, uint8_t* rgba) { Bc7Pack::Decode(blocks, w, h, rgba); }
 
 extern "C" void rf_texture_done(uint64_t key) {
     std::lock_guard<std::mutex> guard(lock);

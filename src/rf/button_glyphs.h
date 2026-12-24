@@ -501,7 +501,11 @@ inline std::string Keys(std::string_view text) {
         if (t == "Tap" || t == "Choose") return role(PadChoose);
         if (t == "Leave" || t == "Back") return role(PadCancel);
         if (t == "Tabs") return std::string(role(PadL1)) + " / " + role(PadR1);
+#ifdef __SWITCH__
+        if (t == "Close") return std::string(pad(CSelect));
+#else
         if (t == "Close") return std::string(pad(CSelect)) + " or F1";
+#endif
         if (t == "Beams") return pad(CZR);
         if (t == "Morph") return pad(CZL);
         return std::string(t);

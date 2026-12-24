@@ -360,6 +360,26 @@ void pica_gl_gpu_mark(const char *what);   /* pica_gl.c: PWR_GL_GPU_MAP */
 #define GL_STRETCH(name) ((void)0)
 #define GL_STRETCH_END(name) ((void)0)
 #endif
+/* PWR_GL_SHOT_MENU=1 (tests on a PC): the menu and counters drawn into a texture PWR_GL_SHOT reads, over the game's picture
+   (a window nobody sees reads back black) */
+static GLuint shot_menu_fb(int w, int h, GLuint picture) {
+    static int on = -1; static GLuint fb, tex, from; static int tw, th;
+    if (on < 0) on = getenv("PWR_GL_SHOT_MENU") != NULL;
+    if (!on) return 0;
+    if (!fb) { glGenFramebuffers(1, &fb); glGenFramebuffers(1, &from); glGenTextures(1, &tex); }
+    if (tw != w || th != h) {
+        glBindTexture(GL_TEXTURE_2D, tex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); tw = w; th = h;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fb); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
+    glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+    if (picture) {
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, from); glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, picture, 0);
+        glBlitFramebuffer(0, 0, w, h, 0, h, w, 0, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, fb); glViewport(0, 0, w, h);
+    return fb;
+}
 void vgl_frame(const VglFrame *f) {
     const float W = (float)f->w, H = (float)f->h;
     if (f->w < 1 || f->h < 1) return;
@@ -480,6 +500,7 @@ void vgl_frame(const VglFrame *f) {
     glViewport(0, 0, f->w, f->h);
     pica_gl_gpu_mark("presenter: overlay");
     GL_STRETCH_END(picture);
+    const GLuint test_fb = shot_menu_fb(f->w, f->h, target.id);   /* (0 but in a test) */
     rf_overlay_gl_draw((uint32_t)f->w, (uint32_t)f->h);
     pica_gl_gpu_mark("-");
     {   /* PWR_GL_SHOT=<s>,<s>,...: the window's picture at those seconds from the first frame, as user/gl-shot-<s>.ppm (tests) */
@@ -489,8 +510,8 @@ void vgl_frame(const VglFrame *f) {
             uint8_t *px = malloc((size_t)f->w * (size_t)f->h * 4);
             char name[64]; snprintf(name, sizeof name, "user/gl-shot-%d.ppm", atoi(at));
             if (px) {
-                glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadBuffer(GL_BACK);
-                if (target.id && !rf_overlay_launcher_mode() && getenv("PWR_GL_SHOT_TARGET")) {   /* before the menu and counters: a window nobody sees reads back black (tests on a PC) */
+                glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadBuffer(test_fb ? GL_COLOR_ATTACHMENT0 : GL_BACK);
+                if (!test_fb && target.id && !rf_overlay_launcher_mode() && getenv("PWR_GL_SHOT_TARGET")) {   /* before the menu and counters: a window nobody sees reads back black (tests on a PC) */
                     glBindFramebuffer(GL_FRAMEBUFFER, fbo_read);
                     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target.id, 0);
                     glReadBuffer(GL_COLOR_ATTACHMENT0);
@@ -530,6 +551,7 @@ void vgl_frame(const VglFrame *f) {
 #ifdef __SWITCH__
         RF_GL_HOLD();
 #endif
+        if (test_fb) glBindFramebuffer(GL_FRAMEBUFFER, 0);
         SDL_GL_SwapWindow(win);
     }
 }

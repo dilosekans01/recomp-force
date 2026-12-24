@@ -3326,7 +3326,7 @@ void Setup() {
 #ifdef __SWITCH__
     {   // the first start: what the Switch can keep up with, in place of a PC's 4x and 60 FPS (the menu changes it)
         std::error_code none;
-        if (!fs::exists(S.settings, none)) WriteText(S.settings, "[General]\nframe_rate=30\n[native]\nresolution=2\nfilter=linear\n");
+        if (!fs::exists(S.settings, none)) WriteText(S.settings, "[General]\nframe_rate=60\n[native]\nresolution=2\nfilter=linear\n");
     }
 #else   // (the Switch's session log has the launcher's lines too: the game runs in this same program, main.c)
     {   // the launcher's own log (a program without a console has no stderr)
@@ -3528,8 +3528,15 @@ int Launcher() {
 
 } // namespace
 
-// main.c, when the program is started on its own: the launcher until it is closed. 0 when closed normally.
-extern "C" int rf_launcher_main(void) {
+extern "C" int rf_launcher_direct(void);
+// main.c, when the program is started on its own: the launcher until it is closed. 0 when closed normally. On the Switch
+// with Skip the launcher on (may_skip: not when the launcher itself was asked for), the game at once.
+extern "C" int rf_launcher_main(int may_skip) {
+#ifdef __SWITCH__
+    if (may_skip && RfIni::File(Utf8(DataRoot() / "user" / "rf" / "settings.ini")).Bool("General", "skip_launcher", false)) return rf_launcher_direct();
+#else
+    (void)may_skip;
+#endif
     Setup();
     return Launcher();
 }
