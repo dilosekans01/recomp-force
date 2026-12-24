@@ -238,7 +238,28 @@ int input_pad_control_now(int button) {
     return menu && (c == C_A || c == C_B) ? -1 : c;
 }
 /* "Key X, Gamepad B" */
+/* the Switch's menu (overlay.h SwitchMenu): its own buttons' names, and no keys */
+static int switch_menu(void) {
+#ifdef __SWITCH__
+    return 1;
+#else
+    static int test = -1;
+    if (test < 0) test = getenv("PWR_SWITCH_MENU") != NULL;
+    return test;
+#endif
+}
 static const char *pad_name(int b) {
+    if (switch_menu()) switch (b) {   /* (SDL's buttons are by place: its south is Nintendo's B) */
+    case SDL_CONTROLLER_BUTTON_A: return "B";
+    case SDL_CONTROLLER_BUTTON_B: return "A";
+    case SDL_CONTROLLER_BUTTON_X: return "Y";
+    case SDL_CONTROLLER_BUTTON_Y: return "X";
+    case SDL_CONTROLLER_BUTTON_BACK: return "Minus";
+    case SDL_CONTROLLER_BUTTON_START: return "Plus";
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: return "L";
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: return "R";
+    case PAD_TRIGGER_LEFT: return "ZL"; case PAD_TRIGGER_RIGHT: return "ZR";
+    }
     switch (b) {
     case SDL_CONTROLLER_BUTTON_A: return "A"; case SDL_CONTROLLER_BUTTON_B: return "B";
     case SDL_CONTROLLER_BUTTON_X: return "X"; case SDL_CONTROLLER_BUTTON_Y: return "Y";
@@ -269,14 +290,15 @@ int input_trigger_pulled(int right, int value, int *held) {
 void input_binding_text(int c, char *buf, size_t n) {
     if (c < 0 || c >= C_COUNT) { snprintf(buf, n, "Not set"); return; }
     char key[64] = "", pad[48] = "";
-    if (key_bind[c] >= 0) { const char *k = input_key_name(key_bind[c]); snprintf(key, sizeof key, "%s%s", KEY_IS_MOUSE(key_bind[c]) ? "" : "Key ", k && *k ? k : "?"); }
+    const char *const of = switch_menu() ? "" : "Gamepad ";
+    if (key_bind[c] >= 0 && !switch_menu()) { const char *k = input_key_name(key_bind[c]); snprintf(key, sizeof key, "%s%s", KEY_IS_MOUSE(key_bind[c]) ? "" : "Key ", k && *k ? k : "?"); }
     static const char *const dir[4] = { "up", "down", "left", "right" };
     const int own = pad_bind[c] >= 0 && dpad_circle(pad_bind[c]) < 0;   /* a pad button that is still its own */
     if (rstick_dpad && c >= C_UP && c <= C_RIGHT)   /* the option: the right stick (and a button bound here that is not the D-pad) */
-        snprintf(pad, sizeof pad, "Gamepad %s%sright stick %s", own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_UP]);
+        snprintf(pad, sizeof pad, "%s%s%sright stick %s", of, own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_UP]);
     else if (rstick_dpad && c >= C_CUP)   /* the option: the D-pad (and the left stick, as always) */
-        snprintf(pad, sizeof pad, "Gamepad %s%sD-pad %s", own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_CUP]);
-    else if (pad_bind[c] >= 0) snprintf(pad, sizeof pad, "Gamepad %s", pad_name(pad_bind[c]));
+        snprintf(pad, sizeof pad, "%s%s%sD-pad %s", of, own ? pad_name(pad_bind[c]) : "", own ? " / " : "", dir[c - C_CUP]);
+    else if (pad_bind[c] >= 0) snprintf(pad, sizeof pad, "%s%s", of, pad_name(pad_bind[c]));
     snprintf(buf, n, "%s%s%s", key, key[0] && pad[0] ? ", " : "", pad[0] || key[0] ? pad : "Not set");
 }
 /* a key or pad button for control c: taken from any other control that had it */

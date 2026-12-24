@@ -28,6 +28,9 @@
 #include "rf/amiibo.h"
 #include "rf/presentation.h"
 
+#ifdef __SWITCH__
+extern "C" const void* rf_nx_font(size_t* size);   // the console's own font (runtime/nx.c)
+#endif
 extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
 extern "C" int rf_discord_available(void);     // a build with the project's Discord application (runtime/rf/discord.cpp)
 extern "C" int uds_online_available(void);     // online rooms (runtime/uds_online.c)
@@ -540,8 +543,8 @@ int PresetResolution(const VideoPreset& preset, const EmulatorSettings& e) {
 
 /// The video preset (VideoPresets) the Display tab's settings make, or -1: Custom.
 int VideoPresetOf(const PlayerSettings& p, const EmulatorSettings& e) {
-    for (std::size_t i = 0; i < VideoPresets.size(); ++i) {
-        const auto& preset = VideoPresets[i];
+    for (std::size_t i = 0; i < Presets().size(); ++i) {
+        const auto& preset = Presets()[i];
         const bool rate = preset.frame_rate <= 30 ? p.frame_rate == preset.frame_rate
                                                   : p.frame_rate >= preset.frame_rate;
         // power-saving waits count only for the preset that turns them on (Minimum); the others leave them
@@ -585,7 +588,7 @@ std::string VideoPresetNote(const VideoPreset& preset, const EmulatorSettings& e
     }
     note += preset.frame_rate <= 30 ? ", 30 FPS (the original)"
                                     : ", " + std::to_string(preset.frame_rate) +
-                                          " FPS (a faster rate you chose stays)";
+                                          (SwitchMenu() ? " FPS" : " FPS (a faster rate you chose stays)");
     if (false && e.performance_options && preset.only_3ds_view) {   // (Samus Returns' culling: not in Federation Force)
         note += preset.power_saving ? "; only the 3DS's view drawn, power-saving waits (below)"
                                     : "; only the 3DS's view drawn (below)";
@@ -799,6 +802,16 @@ Overlay::Overlay() {
             }
         }
     }
+#ifdef __SWITCH__
+    if (std::size_t bytes = 0; const void* own = rf_nx_font(&bytes)) {   // the console's own, as in its menus
+        ImFontConfig config;
+        config.FontDataOwnedByAtlas = false;
+        config.OversampleH = 1;
+        void* const data = const_cast<void*>(own);
+        font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size, &config);
+        if (font) Theme::title_font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size * 2.f, &config);
+    }
+#endif
     if (!font) {
         ImFontConfig config;
         config.SizePixels = font_size;
@@ -1107,7 +1120,7 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     const float scale =
         std::min(std::clamp(static_cast<float>(height) / 1080.f, .6f, 3.f) *
                      GetPlayerSettings().menu_scale,
-                 std::min(static_cast<float>(width) / 820.f, static_cast<float>(height) / 740.f));
+                 std::min(static_cast<float>(width) / (SwitchMenu() ? 1140.f : 820.f), static_cast<float>(height) / 740.f));
     static const ImGuiStyle base_style = ImGui::GetStyle();
     ImGui::GetStyle() = base_style;
     ImGui::GetStyle().ScaleAllSizes(scale);
@@ -1153,7 +1166,7 @@ void Overlay::DrawHint(float scale, float width, float height) {
         hint_started = -1.0;
         return;
     }
-    const char* label = "Press F1 or Select for settings";
+    const char* label = SwitchMenu() ? "Press - for the settings" : "Press F1 or Select for settings";
     const float size = 22.f * scale;
     const ImVec2 text = ImGui::GetFont()->CalcTextSizeA(size, FLT_MAX, 0.f, label);
     const float pad = 10.f * scale;
@@ -1346,7 +1359,7 @@ static std::string ComboPrompt(double until, bool brief) {
     const int left = std::max(0, static_cast<int>(std::ceil(until - now)));
     char text[96];
     std::snprintf(text, sizeof(text),
-                  brief ? "Hold the buttons: %d" : "Hold two gamepad buttons or more: %d   (Esc cancels)", left);
+                  brief ? "Hold the buttons: %d" : SwitchMenu() ? "Hold two buttons or more: %d" : "Hold two gamepad buttons or more: %d   (Esc cancels)", left);
     return text;
 }
 
@@ -1360,18 +1373,19 @@ void Overlay::DrawControls(float scale, float label_width,
     // One page that scrolls as a whole, in sections (2026-11-14, the user: "the controls is not right. I can't really see
     // much of what I'm seeing when I scroll down on the page": the bindings scrolled in a region two rows high, between
     // the options above and the reference below)
-    const bool native = snapshot.profile == "recomp-force";
+    const bool native = snapshot.profile == "recomp-force", console = SwitchMenu();
     if (!native) ImGui::TextDisabled("Profile: %s", snapshot.profile.c_str());
     Section("LAYOUT");
     const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) / 2.f;
     ImGui::BeginDisabled(!snapshot.controller_connected);
-    if (ImGui::Button("Gamepad layout", {half, 0.f})) {
+    if (ImGui::Button(console ? "Default buttons" : "Gamepad layout", {console ? -FLT_MIN : half, 0.f})) {
         Act(OverlayAction::Kind::GamepadLayout);
     }
     ImGui::EndDisabled();
     if (snapshot.controller_connected) default_focus();
     ImGui::SameLine();
-    if (ImGui::Button(native ? "Keyboard and mouse layout" : "Keyboard layout", {half, 0.f})) {
+    if (console) ImGui::NewLine();
+    else if (ImGui::Button(native ? "Keyboard and mouse layout" : "Keyboard layout", {half, 0.f})) {
         Act(OverlayAction::Kind::KeyboardLayout);
     }
     if (!snapshot.controller_connected) default_focus();   // (focus stays off a disabled button)
@@ -1385,7 +1399,7 @@ void Overlay::DrawControls(float scale, float label_width,
     }
     // recomp-force: menus choose with the game's A as bound below (on: the 3DS's layout, A on the right), not with A /
     // Cross, the bottom button (off, the default)
-    if (snapshot.menu_layout_option) {
+    if (snapshot.menu_layout_option && !console) {   // (Nintendo's own buttons already are that layout)
         bool on = snapshot.menu_confirm_right;
         if (OnOff("Nintendo menu layout (the game's A confirms, as bound below)", &on)) {
             Act(OverlayAction::Kind::MenuConfirmRight, on ? 1 : 0);
@@ -1393,7 +1407,7 @@ void Overlay::DrawControls(float scale, float label_width,
     }
     // recomp-force (#35): the triggers are buttons like the others below; how far one is pulled before it counts. It shows
     // at once and is saved when let go.
-    if (snapshot.trigger_option) {
+    if (snapshot.trigger_option && !console) {   // (the Switch's ZL and ZR are plain buttons)
         int press = snapshot.trigger_press;
         Label("Trigger press point", label_width);
         ImGui::SetNextItemWidth(-FLT_MIN);
@@ -1410,7 +1424,7 @@ void Overlay::DrawControls(float scale, float label_width,
     // what we did on metroid prime remastered"): PrimeRecomp's Controller sticks, each stick's dead zone beside a picture
     // of where the stick is (the ring full tilt, the shaded middle the dead zone, the dot lit past it; the pad read as it
     // is, Presentation::stick_raw), then Federation Force's aim: its speeds, the curve, or the game's own aiming.
-    if (snapshot.aim_option) {   // (2026-12-13, PrimeRecomp's: native/runtime/rf/ff_patches.cpp, video.c ff_mouse_frame)
+    if (snapshot.aim_option && !console) {   // (2026-12-13, PrimeRecomp's: native/runtime/rf/ff_patches.cpp, video.c ff_mouse_frame)
         Section("MOUSE");
         Label("Mouse aim", label_width);
         player_changed |= OnOff("##mouseaim", &p.mouse_aim);
@@ -1531,6 +1545,7 @@ void Overlay::DrawControls(float scale, float label_width,
             ButtonGlyphs::Keys("Jump: {B} or {L} (hold to hover)        Sidestep: {L} and the stick left or right"),
             ButtonGlyphs::Keys("Settings: {Close}        Fullscreen: F11"),
         };
+        if (console) reference.back() = ButtonGlyphs::Keys("This menu: {Close}");
         if (ButtonGlyphs::device.load() == ButtonGlyphs::Keyboard) {
             reference[0] = p.mouse_aim ? ButtonGlyphs::Keys("Move: {Stick}        Aim: the mouse, or the arrows        Lock on target: {ZL}")
                                        : ButtonGlyphs::Keys("Move: {Stick}        Aim: the arrows        Lock on target: {ZL}");
@@ -1561,6 +1576,7 @@ void Overlay::DrawControls(float scale, float label_width,
         Label(row.label.c_str(), label_width);
         if (snapshot.capturing == row.id) {
             const std::string prompt = row.id >= ControlsSnapshot::ComboRow ? ComboPrompt(snapshot.combo_until, false)
+                                       : console ? (row.id >= 100 ? "Move a stick..." : "Press a button...")
                                        : row.id >= 100 ? "Move a stick...   (Esc cancels)"
                                                        : "Press a key or button...   (Esc cancels)";
             // The same ID whatever the label, so focus stays on the row while it changes.
@@ -1700,7 +1716,7 @@ void Overlay::DrawGameMods(const std::function<void()>& default_focus) {
     ImGui::EndChild();
 
 #if !defined(__ANDROID__) && !defined(__SWITCH__)   // recomp-force's Android app: the folder above, reached from a PC over USB
-    if (ImGui::Button("Open the mods folder", {-FLT_MIN, 0.f})) {
+    if (!SwitchMenu() && ImGui::Button("Open the mods folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::GameModsFolder);
     }
 #endif
@@ -1712,10 +1728,12 @@ void Overlay::DrawGameMods(const std::function<void()>& default_focus) {
 
 void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& default_focus) {
     const ModsSnapshot snapshot = ModsCopy();
+    const bool console = SwitchMenu();
     Note("Texture packs: the first one listed wins where packs overlap.");
     // Below the list: the folder button, two options and a line about restarting.
     const char* const packs_note =
-        "Packs load when the game starts. Dumps go to user/dump/textures.";
+        console ? "Packs load when the game starts. Their folder on the SD card: switch/recomp-force/user/mods/textures."
+                : "Packs load when the game starts. Dumps go to user/dump/textures.";
     // recomp-force, while dumping (#64): how many so far, and a button to their folder
     char dump_note[160] = "";
     if (snapshot.dump && !snapshot.dump_folder.empty()) {
@@ -1723,7 +1741,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
     }
     // recomp-force (2026-12-15): the project's AI upscales of the game's textures, downloaded and installed from here
     // (runtime/rf/pack_download.cpp): a button each below the list, a progress bar and Cancel while one comes
-    const int offers = rf_packs_offer_count();
+    const int offers = console ? 0 : rf_packs_offer_count();   // (the Switch has no downloader)
     int dl_active = -1;
     float dl_progress = 0.f;
     char dl_message[200] = "";
@@ -1747,8 +1765,9 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
         ImGui::GetFrameHeightWithSpacing() * (*dump_note ? 4.f : 3.f) + (*dump_note ? NoteHeight(dump_note) : 0.f) +
 #endif
         (snapshot.restart_needed ? ImGui::GetTextLineHeightWithSpacing() : NoteHeight(packs_note));
+    const float below = console ? (snapshot.restart_needed ? ImGui::GetTextLineHeightWithSpacing() : NoteHeight(packs_note)) + ImGui::GetStyle().ItemSpacing.y : footer;
     const float height = std::max(ImGui::GetFrameHeightWithSpacing() * 2.f,
-                                  ImGui::GetContentRegionAvail().y - footer);
+                                  ImGui::GetContentRegionAvail().y - below);
     ImGui::BeginChild("##packs", {0.f, height}, ImGuiChildFlags_NavFlattened);
     if (snapshot.packs.empty()) {
         ImGui::TextWrapped("No texture packs yet. Put each pack in its own folder in %s",
@@ -1791,7 +1810,7 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
     }
 
 #if !defined(__ANDROID__) && !defined(__SWITCH__)   // recomp-force's Android app: the folder above, reached from a PC over USB
-    if (ImGui::Button("Open the texture packs folder", {-FLT_MIN, 0.f})) {
+    if (!SwitchMenu() && ImGui::Button("Open the texture packs folder", {-FLT_MIN, 0.f})) {
         Act(OverlayAction::Kind::ModsFolder);
     }
 #endif
@@ -1805,6 +1824,10 @@ void Overlay::DrawTexturePacks(float label_width, const std::function<void()>& d
             ChangeMods(kind, value ? 1 : 0, [field, value](ModsSnapshot& m) { m.*field = value; });
         }
     };
+    if (console) {   // (preloading and dumping: a PC's, its memory and disk)
+        DrawModsFooter(snapshot, packs_note);
+        return;
+    }
     ImGui::BeginDisabled(!snapshot.texture_options);
     toggle("Preload textures", "##preload", snapshot.preload, OverlayAction::Kind::PreloadTextures,
            &ModsSnapshot::preload);
@@ -1852,6 +1875,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         l = launcher;
     }
     const PlayerSettings before = p;
+    const bool console = SwitchMenu();   // the Switch's own menu (overlay.h)
     bool player_changed = false;
     bool emulator_changed = false;
     // a field was being edited as this frame began: the B or Esc that ends it (the field lets go during the frame) does
@@ -1863,7 +1887,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
     // time; native/runtime/rf/ff_patches.cpp). `tab` is a page's number.
     int pages[9], TabCount = 0;
     for (int i = 0; i < 9; ++i) {
-        if (i != 8 || l.report_tab) pages[TabCount++] = i;
+        if (i != 8 || (l.report_tab && !(console && !l.active))) pages[TabCount++] = i;   // (the Switch's game: no browser to report with)
     }
     int at = 0;
     while (at < TabCount && pages[at] != tab) ++at;
@@ -1896,7 +1920,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         back->AddRectFilled({0.f, 0.f}, io.DisplaySize, IM_COL32(0, 4, 12, static_cast<int>(120.f * ease)));
     }
 
-    const ImVec2 size{780.f * scale, 700.f * scale};   // (the header and the tabs: 60 more than before)
+    const ImVec2 size{(console ? 1100.f : 780.f) * scale, 700.f * scale};   // (the header and the tabs: 60 more than before)
     ImGui::SetNextWindowPos({io.DisplaySize.x * .5f, io.DisplaySize.y * .5f + (1.f - ease) * 16.f * scale},
                             ImGuiCond_Always, {.5f, .5f});
     ImGui::SetNextWindowSize(size, ImGuiCond_Always);
@@ -1997,6 +2021,13 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         return true;
     };
     const auto end_tab_item = [] { ImGui::EndChild(); };
+    // The Switch's Skip the launcher (PlayerSettings::skip_launcher; runtime/rf/launcher.cpp)
+    const auto skip_row = [&] {
+        row("Skip the launcher");
+        player_changed |= OnOff("##skiplauncher", &p.skip_launcher);
+        Note("On: the game starts at once. The launcher is still there: Open the launcher in the game's menu, or hold the "
+             "minus button while it starts. It also opens by itself when the game can't start.");
+    };
 
     {
         const auto default_focus = [&] {
@@ -2010,6 +2041,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
         if (tab_item("Game", 0)) {
             if (l.active) {
                 DrawLauncher(l, label_width, default_focus);
+                if (console) skip_row();
                 // The game reads the language when it starts: in the launcher only, as in the emulator-based 1.x
                 row("Language");
                 static constexpr auto names = [] {
@@ -2047,7 +2079,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 }
                 Note(("Saves, settings, game mods and texture packs: " + l.folder).c_str());
 #endif
-                if (!l.discord.empty()) {   // the project's Discord server
+                if (!l.discord.empty() && !console) {   // the project's Discord server
                     if (ImGui::Button("Join the recomp-force Discord", button)) {
                         Act(OverlayAction::Kind::LauncherDiscord);
                     }
@@ -2083,7 +2115,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                         }
                         ImGui::PopStyleColor();
                     } else {
-                        const std::string text = c.combos[i].empty() ? "Set a gamepad combo" : "Gamepad " + c.combos[i];
+                        const std::string text = c.combos[i].empty() ? (console ? "Set its buttons" : "Set a gamepad combo") : (console ? "" : "Gamepad ") + c.combos[i];
                         if (ImGui::Button((text + "###combo").c_str(), {-FLT_MIN, 0.f})) {
                             Act(OverlayAction::Kind::Bind, row);
                         }
@@ -2097,12 +2129,19 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     Act(OverlayAction::Kind::Restart);
                     SetVisible(false);
                 }
-                if (!l.discord.empty()) {   // the project's Discord server, as in the launcher
+                if (!l.discord.empty() && !console) {   // the project's Discord server, as in the launcher
                     if (ImGui::Button("Join the recomp-force Discord", button)) {
                         Act(OverlayAction::Kind::LauncherDiscord);
                     }
                     Note("Opens the invite in your browser. Bug reports go on GitHub Issues, from the REPORT tab.");
                 }
+            }
+            if (!l.active && console) {   // (started again as the launcher: nx.c rf_nx_again)
+                if (ImGui::Button("Open the launcher", button)) {
+                    Act(OverlayAction::Kind::QuitToLauncher);
+                    SetVisible(false);
+                }
+                skip_row();
             }
             if (ImGui::Button("Quit", button)) {
                 Act(OverlayAction::Kind::Quit);
@@ -2125,7 +2164,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             end_tab_item();
         }
         if (tab_item("Co-op", 1)) {   // local play and online rooms (2026-12-17: out of GAME, after it as in the other 3DS ports)
-            Note("Play with your friends: on this network by itself, by the host's address, or online through a room code.");
+            Note(console && !uds_online_available() ? "Play with your friends: on this network by itself, or by the host's address."
+                     : "Play with your friends: on this network by itself, by the host's address, or online through a room code.");
             {   // The player's name (2026-12-09): the game's screen name, under the Mech and in the lobby. Typed only once
                 // chosen (A, Enter or a click): a Steam Deck's keyboard comes up then, not when the row is reached
                 // (overlay_host.cpp starts the text input only while a field is typed in, as Red Two does); A or Enter
@@ -2189,9 +2229,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                 // service, no router setup; the code field is typed as the name is
                 static const char* const modes[] = {"Off: this network only", "On: direct first, else the relay",
                                                     "On: private relay"};
-                row("Online play");
-                if (ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
-                if (!uds_online_available()) Note("This build has no online play.");
+                const bool offer = uds_online_available() || !console;
+                if (offer) row("Online play");
+                if (offer && ImGui::Combo("##onlinemode", &p.online_mode, modes, 3)) player_changed = true;
+                if (!offer) {}
+                else if (!uds_online_available()) Note("This build has no online play.");
                 else Note("Local play over the internet with no router setup. A game you host gets a room code to give "
                           "your friends. The private relay (Cloudflare's) carries everyone's play and keeps their "
                           "addresses private; direct first connects players straight to each other when it can (they "
@@ -2254,10 +2296,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             // Minimum, Medium, High, Ultra, or Custom: the player's own values, brought back once a preset replaced them
             row("Video preset");
             const int preset = VideoPresetOf(p, e);
-            if (ImGui::BeginCombo("##preset", preset >= 0 ? VideoPresets[preset].name : "Custom")) {
-                for (int i = 0; i < static_cast<int>(VideoPresets.size()); ++i) {
-                    if (ImGui::Selectable(VideoPresets[i].name, preset == i) && preset != i) {
-                        ApplyVideoPreset(VideoPresets[i], p, e);
+            if (ImGui::BeginCombo("##preset", preset >= 0 ? Presets()[preset].name : "Custom")) {
+                for (int i = 0; i < static_cast<int>(Presets().size()); ++i) {
+                    if (ImGui::Selectable(Presets()[i].name, preset == i) && preset != i) {
+                        ApplyVideoPreset(Presets()[i], p, e);
                         emulator_changed = player_changed = true;
                     }
                     if (preset == i) {
@@ -2289,7 +2331,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             {
                 const int shown = VideoPresetOf(p, e);
-                Note(shown >= 0 ? VideoPresetNote(VideoPresets[shown], e).c_str()
+                Note(console && shown == 1 ? "3x internal resolution (720p). It can fall below 60 FPS, most of all in the hand."
+                     : console && shown == 2 ? "The original 30 FPS: less heat and more battery time."
+                     : shown >= 0 ? VideoPresetNote(Presets()[shown], e).c_str()
+                     : console ? "Custom: the rows below as you set them. Kept when you choose a preset: Custom brings them back."
                      : e.performance_options
                          ? "Custom: the internal resolution, anisotropic filtering, upscaling, frame rate and the "
                            "options for slower computers as you set them below. They are kept when you choose a "
@@ -2297,15 +2342,18 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                          : "Custom: the internal resolution and frame rate as you set them below. They are kept when "
                            "you choose a preset: Custom brings them back.");
             }
-            row("Fullscreen");
-            emulator_changed |= OnOff("##fullscreen", &e.fullscreen);
+            if (!console) {
+                row("Fullscreen");
+                emulator_changed |= OnOff("##fullscreen", &e.fullscreen);
+            }
             // Ultrawide widens the 16:9 view: on, it turns Widescreen on; Widescreen off turns it off
             row("Widescreen (16:9)");
             if (OnOff("##widescreen", &p.widescreen)) {
                 player_changed = true;
                 p.ultrawide = p.ultrawide && p.widescreen;
             }
-            Note("The view widens from the 3DS's 5:3 to the window's shape, up to 16:9; the menus and the HUD keep "
+            Note(console ? "The view fills the screen; off, it is the 3DS's 5:3 with bars at the sides."
+                 : "The view widens from the 3DS's 5:3 to the window's shape, up to 16:9; the menus and the HUD keep "
                  "theirs.");
             if (e.ultrawide_option) {
                 row("Ultrawide (up to 32:9)");
@@ -2324,7 +2372,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     player_changed = true;
                 }
             }
-            Note("How much the view takes in up and down; wider zooms out. The game's is 60\xC2\xB0; across, the window's "
+            Note(console ? "How much the view takes in; wider zooms out and draws more, which can cost speed. The game's is 60\xC2\xB0."
+                 : "How much the view takes in up and down; wider zooms out. The game's is 60\xC2\xB0; across, the window's "
                  "shape adds more.");
             if (e.bloom_option) {
                 row("Bloom");
@@ -2406,7 +2455,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             if (e.bloom_option) {   // recomp-force's picture: anti-aliasing, texture packs' filtering, color (#51, #25)
                 row("Anti-aliasing (FXAA)");
                 player_changed |= OnOff("##fxaa", &p.fxaa);
-                Note("Smooths the game's jagged edges, before the picture is scaled to the window. A higher internal "
+                Note(console ? "Smooths the game's jagged edges. It costs some speed."
+                     : "Smooths the game's jagged edges, before the picture is scaled to the window. A higher internal "
                      "resolution smooths them too, at a higher cost.");
                 row("Smooth texture packs");
                 player_changed |= OnOff("##smoothpacks", &p.smooth_packs);
@@ -2434,9 +2484,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             row("Internal resolution");
             const int resolutions =
                 std::clamp(e.max_resolution + 1, 2, static_cast<int>(ResolutionNames.size()));
-            int resolution = std::clamp(e.resolution, 0, resolutions - 1);
-            if (ImGui::Combo("##resolution", &resolution, ResolutionNames.data(), resolutions)) {
-                e.resolution = resolution;
+            const int first = console ? 1 : 0;   // (the Switch: no Match window, whose size changes with the dock)
+            int resolution = std::clamp(e.resolution, first, resolutions - 1) - first;
+            if (ImGui::Combo("##resolution", &resolution, ResolutionNames.data() + first, resolutions - first)) {
+                e.resolution = resolution + first;
                 emulator_changed = true;
             }
             if (e.aniso_option) {
@@ -2451,9 +2502,10 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             if (e.performance_options) {
                 // FSR 1 sharpens the picture to the window's size in two passes there; linear is one plain stretch
                 row("Upscaling");
-                static constexpr std::array<const char*, 2> upscaling{"FSR 1 (sharper)", "Linear (lighter)"};
+                static constexpr std::array<const char*, 2> upscaling{"FSR 1 (sharper)", "Linear (lighter)"},
+                    on_switch{"FSR 1 (sharper, slower)", "Linear (recommended)"};
                 int filter = e.fsr ? 0 : 1;
-                if (ImGui::Combo("##upscaling", &filter, upscaling.data(), static_cast<int>(upscaling.size()))) {
+                if (ImGui::Combo("##upscaling", &filter, (console ? on_switch : upscaling).data(), static_cast<int>(upscaling.size()))) {
                     e.fsr = filter == 0;
                     emulator_changed = true;
                 }
@@ -2463,13 +2515,15 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             int rate = static_cast<int>(std::find(choices.begin(), choices.end(), p.frame_rate) -
                                         choices.begin());
             if (ImGui::Combo("##framerate", &rate, FrameRateNames.data(),
-                             static_cast<int>(FrameRateNames.size())) &&
+                             console ? 2 : static_cast<int>(FrameRateNames.size())) &&   // (its screen and the TV: 60 Hz)
                 rate < static_cast<int>(choices.size())) {
                 p.frame_rate = choices[rate];
                 player_changed = true;
             }
-            row("V-Sync");
-            emulator_changed |= OnOff("##vsync", &e.vsync);
+            if (!console) {
+                row("V-Sync");
+                emulator_changed |= OnOff("##vsync", &e.vsync);
+            }
             row("Precompile shaders");
             player_changed |= OnOff("##precompile", &p.precompile_shaders);
             Note(p.precompile_shaders ? "The shaders of earlier sessions are all built before the game starts, so no effect stutters the first time "
@@ -2489,7 +2543,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             }
             row("Show FPS");
             player_changed |= OnOff("##fps", &p.show_fps);
-            if (rf_discord_available()) {   // (runtime/rf/discord.cpp)
+            if (rf_discord_available() && !console) {   // (runtime/rf/discord.cpp)
                 row("Discord status");
                 player_changed |= OnOff("##discord", &p.discord_presence);
                 Note("Shows on your Discord profile what you are playing (in the menus, on a mission, Blast Ball) and with "
@@ -2498,6 +2552,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             row("Menu size");
             player_changed |= ImGui::SliderFloat("##menu", &p.menu_scale, .7f, 1.5f, "%.2f");
             if (e.performance_options) {
+                if (!console) {   // (a PC's: the Switch's are set for it)
                 ImGui::Spacing();
                 ImGui::SeparatorText("For slower computers");
                 row("Power-saving waits");
@@ -2545,6 +2600,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                                    "with it).");
                     }
                 }
+                }
             }
             end_tab_item();
         }
@@ -2574,7 +2630,9 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     player_changed = true;
                 }
             }
-            Note("In a mission R3 or M switches the map between the area near you and the whole area, L3 or J opens the "
+            Note(console ? "In a mission R3 (the right stick pressed) switches the map between the area near you and the whole area, L3 "
+                           "opens the mission's log in the view's middle."
+                 : "In a mission R3 or M switches the map between the area near you and the whole area, L3 or J opens the "
                  "mission's log in the view's middle; T brings up the whole touch screen.");
             Section("COCKPIT AND MENUS");
             row("Cockpit frame");

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <system_error>
 #include "ini.h"
 #include "rf.h"
@@ -163,8 +164,15 @@ std::string FindModFiles(const std::string& path, int depth = 3) {
 
 const std::vector<std::string> TextureExtensions = {".png", ".dds", ".ktx"};
 
+// (a pack in one file, textures.bc7: the number in its head, bc7_pack.h)
 int CountTextures(const std::string& path) {
-    return CountFiles(P(path), TextureExtensions);
+    int packed = 0;
+    if (const fs::path file = P(path) / "textures.bc7"; Exists(file)) {
+        std::ifstream in(file, std::ios::binary);
+        unsigned char head[16] = {};
+        if (in.read(reinterpret_cast<char*>(head), sizeof head)) packed = head[12] | head[13] << 8 | head[14] << 16 | head[15] << 24;
+    }
+    return packed + CountFiles(P(path), TextureExtensions);
 }
 
 /// The pack folders, relative to the packs folder; a folder holding only folders is a set of packs.

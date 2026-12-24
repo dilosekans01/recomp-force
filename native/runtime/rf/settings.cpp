@@ -113,6 +113,7 @@ void PlayerSettings::Load(const std::string& path) {
     room_code = file.String("General", "room_code", room_code);
     amiibo = static_cast<int>(file.Number("General", "amiibo", amiibo)) & 0x3FF;
     flag("discord_presence", discord_presence);
+    flag("skip_launcher", skip_launcher);
     flag("full_cpu_speed", full_cpu_speed);
     flag("custom_video", custom_video);
     custom_resolution = std::clamp(static_cast<int>(file.Number("General", "custom_resolution", custom_resolution)), 0, 10);
@@ -195,6 +196,7 @@ void PlayerSettings::Save(const std::string& path) const {
     file.SetString("General", "room_code", room_code);
     number("amiibo", amiibo);
     flag("discord_presence", discord_presence);
+    flag("skip_launcher", skip_launcher);
     flag("full_cpu_speed", full_cpu_speed);
     flag("custom_video", custom_video);
     number("custom_resolution", custom_resolution);

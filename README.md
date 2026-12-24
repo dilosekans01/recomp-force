@@ -169,11 +169,22 @@ Switch that already runs Atmosphère and the homebrew menu, and a game to start 
 4. Hold **R** while starting any game, until the homebrew menu opens, and choose Recomp Force there. Started from the
    album, the homebrew menu has too little memory for it.
 
-The first start takes a while (it compiles its shaders). It starts at 30 FPS and 2x resolution; the Display tab
-changes both. The game runs the graphics chip at its safe rate for the battery (460 MHz on the first Switch models,
-614 on later ones) and faster while it charges; docked, the system's own rates stay. Restart and Quit go back to the
-HOME menu. It has no online rooms, in-app updates or bug report form: for a new version, copy the new `.nro` over the
+The first start takes a while (it compiles its shaders). It starts at 60 FPS and 2x resolution; the
+settings, opened with **-**, show only what the Switch has. **Skip the launcher** on the Game tab starts the game at once;
+the launcher is then under **Open the launcher** in the game's settings, or hold **-** while it starts. The game runs the graphics chip at its safe rate for the battery (460 MHz on the first Switch models,
+614 on later ones) and faster while it charges; docked, the system's own rates stay. Started from a tile
+on the HOME menu, Restart and Open the launcher start it again; started from the homebrew menu, they go back there. It has no online rooms, in-app updates or bug report form: for a new version, copy the new `.nro` over the
 old one. Local play with others on the same network is there, but untested.
+
+**Texture packs** made of PNG files are too heavy for the Switch. `tools/textures/make_bc7_pack.py` (in the source) turns
+one into a single compressed file the graphics chip reads as it is:
+
+```
+python tools/textures/make_bc7_pack.py "HD textures (1080p)" "your pack" --scale 2
+```
+
+It needs Python with numpy and Pillow, and gcc or clang. Copy the folder it makes to `switch/recomp-force/user/mods/textures`
+on the SD card. The PC version loads such a pack too. It holds the game's art, so keep it to yourself.
 
 ## Your files
 
@@ -273,7 +284,8 @@ not in this repository and not in the release downloads. You must provide your o
 ## License
 
 `native/` is GPL-3.0-or-later (`native/LICENSE`); `src/` and `tools/`, from the emulator-based port it grew from, stay
-GPL-2.0-or-later (`license.txt`). Dear ImGui and AMD FidelityFX FSR 1 are MIT. Online play uses libdatachannel and
+GPL-2.0-or-later (`license.txt`). Dear ImGui and AMD FidelityFX FSR 1 are MIT; bcdec and bc7enc (compressed
+textures) are MIT or public domain. Online play uses libdatachannel and
 libjuice (MPL 2.0), usrsctp (BSD), plog (MIT) and Mbed TLS (Apache 2.0). The system font stand-in is Montserrat (SIL
 OFL 1.1). The macOS app also holds MoltenVK and shaderc (Apache 2.0), SDL 2 (zlib) and libpng; the packages carry each
 license beside the program. The license covers Recomp Force's code only - it grants nothing for Nintendo's game,

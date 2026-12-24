@@ -700,7 +700,7 @@ static void log_buffered(void) {
     setvbuf(stderr, NULL, _IOFBF, 1 << 16);
 }
 
-int rf_launcher_main(void);
+int rf_launcher_main(int may_skip);
 int rf_launcher_direct(void);
 
 /* ---- what a slow computer is short of, in the log players send (2026-11-06) ---- */
@@ -904,6 +904,7 @@ int main(int argc, char **argv) {
     rf_nx_cores_start();
 #endif
     rf_nx_clocks();
+    if (argc <= 1 && rf_nx_minus_held()) { static char *with[] = { NULL, "--launcher", NULL }; with[0] = argc ? argv[0] : "recomp-force"; argc = 2; argv = with; }
     const int launcher = argc <= 1 || !strcmp(argv[1], "--launcher") || !strcmp(argv[1], "--direct");
     int r = rf_main(argc, argv);
     if (launcher && rf_nx_play_args(&argc, &argv)) {   /* Play: the game (it ends the program itself) */
@@ -929,7 +930,7 @@ int main(int argc, char **argv) {
 #endif
     log_buffered();
     { extern void rf_steamos_env(void); rf_steamos_env(); }   /* (cpu_speed.c: before anything loads the graphics driver) */
-    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--launcher"))) return rf_launcher_main();
+    if (argc == 1 || (argc == 2 && !strcmp(argv[1], "--launcher"))) return rf_launcher_main(argc == 1);
     if (argc == 2 && !strcmp(argv[1], "--direct")) return rf_launcher_direct();
 #ifndef __ANDROID__
     log_start("user/logs");   /* this session's own log, the newest 10 kept (log.c; Android's main started it) */
@@ -1275,7 +1276,7 @@ int main(int argc, char **argv) {
     }
     stage_set(STAGE_MAIN, "closing the game");
     fprintf(stderr, "native: %s\n", *done ? "guest main returned" : g_exit == RF_EXIT_RESTART ? "restart" : "window closed");
-    const char *how = *done ? "the game's main returned" : g_exit == RF_EXIT_RESTART ? "Restart: the game starts again" : "the window was closed";
+    const char *how = *done ? "the game's main returned" : g_exit == RF_EXIT_RESTART ? "Restart: the game starts again" : g_exit == RF_EXIT_LAUNCHER ? "Open the launcher" : "the window was closed";
     { extern void pica_vk_saves_wait(void); pica_vk_saves_wait(); }   /* a shader cache save under way lands first */
 #ifdef __SWITCH__
     { extern void gsp_gx_stop(void), pica_gl_compiler_stop(void); gsp_gx_stop(); pica_gl_compiler_stop(); }
@@ -1296,7 +1297,8 @@ int main(int argc, char **argv) {
 #ifdef __ANDROID__
     android_after_game(g_exit == RF_EXIT_RESTART, *done || g_exit == 0);   /* the window closed: the app stays closed */
 #elif defined(__SWITCH__)
-    rf_nx_game_end();   /* the whole program, its threads with it (Restart and Quit too: started again from the homebrew menu) */
+    if (g_exit == RF_EXIT_RESTART) rf_nx_again("--direct"); else if (g_exit == RF_EXIT_LAUNCHER) rf_nx_again("--launcher");
+    rf_nx_game_end();   /* the whole program, its threads with it */
 #endif
     _exit(g_exit > 0 ? g_exit : 0);
 #endif

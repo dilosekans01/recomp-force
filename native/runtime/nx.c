@@ -538,10 +538,34 @@ void rf_nx_game_end(void) {
     svcExitProcess();
 }
 
+const void *rf_nx_font(size_t *size) {
+    static PlFontData font; static int state;   /* (pl stays open: closing it takes the font's memory away) */
+    if (!state) state = R_SUCCEEDED(plInitialize(PlServiceType_User)) && R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)) && font.size ? 1 : -1;
+    if (size) *size = state > 0 ? font.size : 0;
+    return state > 0 ? font.address : NULL;
+}
+
+static int g_again;
+void rf_nx_again(const char *arg) {
+    FILE *f = fopen("user/switch-args.txt", "w");   /* (read and removed by rf_nx_start) */
+    if (f) { fprintf(f, "%s\n", arg); fclose(f); }
+    g_again = 1;
+}
+int rf_nx_minus_held(void) {
+    PadState pad;
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&pad);
+    for (int i = 0; i < 10; i++) {   /* (the first reading can come some ms after the system was asked) */
+        padUpdate(&pad);
+        if (padGetButtons(&pad) & HidNpadButton_Minus) return 1;
+        svcSleepThread(10000000ll);
+    }
+    return 0;
+}
 static void next_test(void) {
     /* A test sent by the PC (nxlink): the program that took it is started again (Sphaira, from its own icon), for the next
        one. The threads still running rule out going back to the homebrew loader. */
-    if (__nxlink_host.s_addr && appletGetAppletType() == AppletType_Application && R_SUCCEEDED(appletLockExit())) {
+    if ((g_again || __nxlink_host.s_addr) && appletGetAppletType() == AppletType_Application && R_SUCCEEDED(appletLockExit())) {
         const Result rc = appletRequestLaunchApplication(0, NULL);   /* (0: this application) */
         appletUnlockExit();
         if (R_SUCCEEDED(rc)) svcSleepThread(5000000000ll);   /* (the system ends this program) */

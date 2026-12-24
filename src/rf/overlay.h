@@ -11,8 +11,10 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <functional>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -95,6 +97,7 @@ struct PlayerSettings {
     std::string room_code;    ///< recomp-force: an online room to join, by its code (empty: the public rooms show)
     int amiibo = 0x3FF; ///< recomp-force: the amiibo counted as scanned, by rf/amiibo.h Figures' index (all by default)
     bool discord_presence = true; ///< recomp-force: Discord Rich Presence (runtime/rf/discord.cpp)
+    bool skip_launcher = false; ///< recomp-force on the Switch: started on its own, the game at once (runtime/rf/launcher.cpp)
     bool full_cpu_speed = true; ///< recomp-force: SteamOS: the CPU governor "performance" while the game runs (runtime/cpu_speed.c)
     // The video settings the player last set by hand, which no preset makes (the Display tab's Custom): kept when a
     // preset replaces them, so Custom brings them back
@@ -191,6 +194,27 @@ inline constexpr std::array<VideoPreset, 4> VideoPresets{{
     {"High", 6, 8, true, 60, false, false},
     {"Ultra", 9, 16, true, 60, false, false},
 }};
+
+/// The Switch has a menu of its own: what it can use and nothing else (no window, HDR, keyboard, browser or second
+/// graphics API), its own video presets. PWR_SWITCH_MENU=1 shows it in a PC's build (tests).
+inline bool SwitchMenu() {
+#ifdef __SWITCH__
+    return true;
+#else
+    static const bool test = std::getenv("PWR_SWITCH_MENU") != nullptr;
+    return test;
+#endif
+}
+/// The Switch's presets, measured on the console itself (a 2017 one, at the clocks its battery is meant for): 2x is
+/// what holds 60 FPS in the hand.
+inline constexpr std::array<VideoPreset, 3> SwitchPresets{{
+    {"60 FPS (recommended)", 2, 1, false, 60, false, false},
+    {"Sharper, for the TV", 3, 1, false, 60, false, false},
+    {"Battery saver", 2, 1, false, 30, false, false},
+}};
+inline std::span<const VideoPreset> Presets() {
+    return SwitchMenu() ? std::span<const VideoPreset>(SwitchPresets) : std::span<const VideoPreset>(VideoPresets);
+}
 
 /// Power-saving waits by default: on a processor with 4 threads or fewer, where the spinning waits take the game's.
 inline bool PowerSavingDefault() {
@@ -362,6 +386,7 @@ struct OverlayAction {
         QuickSave,
         QuickLoad,
         Restart,
+        QuitToLauncher,           ///< recomp-force on the Switch: end the game and open the launcher
         Quit,
         Bind,             ///< Wait for a new input for control `value`
         CancelBind,
