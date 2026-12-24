@@ -62,6 +62,7 @@ GLenum rf_gl_client_wait(GLsync sync, GLbitfield flags, GLuint64 timeout);
 #define rf_glActiveTexture(...) RF_GL_LOCKED(rf_glActiveTexture, __VA_ARGS__)
 #define rf_glTexImage2D(...) RF_GL_LOCKED(rf_glTexImage2D, __VA_ARGS__)
 #define rf_glTexSubImage2D(...) RF_GL_LOCKED(rf_glTexSubImage2D, __VA_ARGS__)
+#define rf_glCompressedTexImage2D(...) RF_GL_LOCKED(rf_glCompressedTexImage2D, __VA_ARGS__)
 #define rf_glTexParameteri(...) RF_GL_LOCKED(rf_glTexParameteri, __VA_ARGS__)
 #define rf_glTexParameterf(...) RF_GL_LOCKED(rf_glTexParameterf, __VA_ARGS__)
 #define rf_glTexParameterfv(...) RF_GL_LOCKED(rf_glTexParameterfv, __VA_ARGS__)
