@@ -75,6 +75,8 @@ size_t rf_nx_log_read(char *buf, size_t n);
 void rf_nx_log_direct(int fd);
 /* Where an address is, for the crash report: "recomp-force.nro+0x1234" or "librf_aot.so+0x5678"; 0 when in neither */
 int rf_nx_where(uintptr_t addr, char *out, size_t n);
+/* The console's own font (its menus' one, a TrueType file in shared memory, there while the program runs); NULL without */
+const void *rf_nx_font(size_t *size);
 /* timegm (the C library has none) */
 #include <time.h>
 time_t rf_nx_timegm(struct tm *tm);

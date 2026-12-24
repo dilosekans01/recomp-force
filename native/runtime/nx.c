@@ -538,6 +538,13 @@ void rf_nx_game_end(void) {
     svcExitProcess();
 }
 
+const void *rf_nx_font(size_t *size) {
+    static PlFontData font; static int state;   /* (pl stays open: closing it takes the font's memory away) */
+    if (!state) state = R_SUCCEEDED(plInitialize(PlServiceType_User)) && R_SUCCEEDED(plGetSharedFontByType(&font, PlSharedFontType_Standard)) && font.size ? 1 : -1;
+    if (size) *size = state > 0 ? font.size : 0;
+    return state > 0 ? font.address : NULL;
+}
+
 static int g_again;
 void rf_nx_again(const char *arg) {
     FILE *f = fopen("user/switch-args.txt", "w");   /* (read and removed by rf_nx_start) */

@@ -28,6 +28,9 @@
 #include "rf/amiibo.h"
 #include "rf/presentation.h"
 
+#ifdef __SWITCH__
+extern "C" const void* rf_nx_font(size_t* size);   // the console's own font (runtime/nx.c)
+#endif
 extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
 extern "C" int rf_discord_available(void);     // a build with the project's Discord application (runtime/rf/discord.cpp)
 extern "C" int uds_online_available(void);     // online rooms (runtime/uds_online.c)
@@ -799,6 +802,16 @@ Overlay::Overlay() {
             }
         }
     }
+#ifdef __SWITCH__
+    if (std::size_t bytes = 0; const void* own = rf_nx_font(&bytes)) {   // the console's own, as in its menus
+        ImFontConfig config;
+        config.FontDataOwnedByAtlas = false;
+        config.OversampleH = 1;
+        void* const data = const_cast<void*>(own);
+        font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size, &config);
+        if (font) Theme::title_font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size * 2.f, &config);
+    }
+#endif
     if (!font) {
         ImFontConfig config;
         config.SizePixels = font_size;
@@ -2151,7 +2164,8 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             end_tab_item();
         }
         if (tab_item("Co-op", 1)) {   // local play and online rooms (2026-12-17: out of GAME, after it as in the other 3DS ports)
-            Note("Play with your friends: on this network by itself, by the host's address, or online through a room code.");
+            Note(console && !uds_online_available() ? "Play with your friends: on this network by itself, or by the host's address."
+                     : "Play with your friends: on this network by itself, by the host's address, or online through a room code.");
             {   // The player's name (2026-12-09): the game's screen name, under the Mech and in the lobby. Typed only once
                 // chosen (A, Enter or a click): a Steam Deck's keyboard comes up then, not when the row is reached
                 // (overlay_host.cpp starts the text input only while a field is typed in, as Red Two does); A or Enter
