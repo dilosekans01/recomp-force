@@ -2905,6 +2905,8 @@ int video_vk(VkPhysicalDevice *p, VkDevice *d, VkQueue *q, uint32_t *family) {
 /* the GX thread's use of the queue (pica_vk.c): its waits for it, which presenting holds (main.c's 2 s line) */
 double g_vid_wait_queue_gx;
 static const char *gx_stage_was;
+/* the menu's font goes up again at another size (overlay.cpp FitFonts): on the presenter's thread, not in a submit of its own */
+void video_menu_queue(int take) { if (take) queue_acquire(); else queue_release(); }
 void video_queue_lock(void) {
     gx_stage_was = stage_set(STAGE_GX, "waiting for the Vulkan queue (presenting uses it too)");
     const double t0 = wait_clock();

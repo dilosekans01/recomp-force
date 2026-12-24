@@ -29,7 +29,6 @@
 #include "rf/presentation.h"
 
 #ifdef __SWITCH__
-extern "C" const void* rf_nx_font(size_t* size);   // the console's own font (runtime/nx.c)
 #endif
 extern "C" int rf_cpu_speed_available(void);   // SteamOS (runtime/cpu_speed.c)
 extern "C" int rf_discord_available(void);     // a build with the project's Discord application (runtime/rf/discord.cpp)
@@ -135,7 +134,8 @@ constexpr ImU32 TextDim = IM_COL32(150, 185, 205, 255);
 constexpr ImU32 TextLight = IM_COL32(228, 240, 248, 255);
 constexpr ImU32 PanelTop = IM_COL32(24, 23, 27, 255);   // (opaque: in HDR the game behind is far brighter than the glass)
 constexpr ImU32 PanelBottom = IM_COL32(12, 12, 15, 255);
-ImFont* title_font = nullptr;   // the UI font again at twice the size: the header stays sharp at 4K (Overlay())
+ImFont* body_font = nullptr;    // the text's (Overlay::LoadFonts)
+ImFont* title_font = nullptr;   // the UI font again at twice the size: the header's
 
 ImU32 Fade(ImU32 col, float alpha) {
     const float a = static_cast<float>((col >> IM_COL32_A_SHIFT) & 0xFF) * std::clamp(alpha, 0.f, 1.f);
@@ -200,10 +200,15 @@ void CornerBrackets(ImDrawList* draw, ImVec2 a, ImVec2 b, float length, ImU32 co
     draw->AddPolyline(tr, 3, col, ImDrawFlags_None, thickness);
     draw->AddPolyline(bl, 3, col, ImDrawFlags_None, thickness);
 }
+/// The one of the two fonts nearest above `px`: small capitals from the header's larger letters came out soft.
+ImFont* Pick(ImFont* font, float px) {
+    if (!font) font = ImGui::GetFont();
+    return font == title_font && body_font && px <= body_font->FontSize ? body_font : font;
+}
 /// Text `px` high with `tracking` pixels between letters, its left middle at `pos`; a `glow` haloes it. Its width.
 float Text(ImDrawList* draw, ImFont* font, float px, ImVec2 pos, ImU32 col, const char* text, float tracking,
            ImU32 glow = 0) {
-    if (!font) font = ImGui::GetFont();
+    font = Pick(font, px);
     const float h = font->CalcTextSizeA(px, FLT_MAX, 0.f, "A").y;
     const auto run = [&](ImVec2 at, ImU32 c) {
         float x = at.x;
@@ -224,7 +229,7 @@ float Text(ImDrawList* draw, ImFont* font, float px, ImVec2 pos, ImU32 col, cons
 }
 /// The width Text would draw.
 float Measure(ImFont* font, float px, const char* text, float tracking) {
-    if (!font) font = ImGui::GetFont();
+    font = Pick(font, px);
     float w = 0.f;
     for (const char* p = text; *p; ++p) w += font->CalcTextSizeA(px, FLT_MAX, 0.f, p, p + 1).x + (p[1] ? tracking : 0.f);
     return w;
@@ -779,44 +784,87 @@ Overlay::Overlay() {
     io.ConfigNavCursorVisibleAuto = true;
     ApplyStyle();
 
-    // A large font, scaled down per frame, stays sharp from 720p to 4K. Bahnschrift first (Windows 10 and later), the
-    // menus' face in the other ports (Theme). Linux distributions keep the same fonts in different folders: SteamOS and
-    // Arch, Debian and Ubuntu, then Fedora.
-    const char* const fonts[] = {"C:/Windows/Fonts/bahnschrift.ttf",
-                                 "C:/Windows/Fonts/segoeui.ttf",
-                                 "C:/Windows/Fonts/arial.ttf",
-                                 "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                                 "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                                 "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
-                                 "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                                 "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                                 "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"};
-    ImFont* font = nullptr;
-    for (const char* path : fonts) {
-        std::error_code error;
-        if (std::filesystem::exists(path, error)) {
-            font = io.Fonts->AddFontFromFileTTF(path, font_size);
-            if (font) {
-                Theme::title_font = io.Fonts->AddFontFromFileTTF(path, font_size * 2.f);   // the menu's header
-                break;
-            }
-        }
-    }
+    LoadFonts(font_size);
+}
+
+#ifdef __SWITCH__
+extern "C" const void* rf_nx_font(size_t* size);   // the console's own font (native/runtime/nx.c)
+#endif
+
+/// The menu's font at `size` pixels, and at twice that for its header.
+void Overlay::LoadFonts(float size) {
+    auto& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    Theme::body_font = Theme::title_font = nullptr;
+    font_size = size;
 #ifdef __SWITCH__
     if (std::size_t bytes = 0; const void* own = rf_nx_font(&bytes)) {   // the console's own, as in its menus
         ImFontConfig config;
         config.FontDataOwnedByAtlas = false;
         config.OversampleH = 1;
         void* const data = const_cast<void*>(own);
-        font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size, &config);
-        if (font) Theme::title_font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), font_size * 2.f, &config);
+        Theme::body_font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), size, &config);
+        if (Theme::body_font) Theme::title_font = io.Fonts->AddFontFromMemoryTTF(data, static_cast<int>(bytes), size * 2.f, &config);
     }
 #endif
-    if (!font) {
+    // Bahnschrift first (Windows 10 and later), the menus' face in the other ports (Theme). Linux distributions keep the same
+    // fonts in different folders: SteamOS and Arch, Debian and Ubuntu, then Fedora. Then Android, then a Mac.
+    for (const char* path : {"C:/Windows/Fonts/bahnschrift.ttf",
+                             "C:/Windows/Fonts/segoeui.ttf",
+                             "C:/Windows/Fonts/arial.ttf",
+                             "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                             "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+                             "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+                             "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                             "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                             "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+                             "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+                             "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                             "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                             "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+                             "/system/fonts/Roboto-Regular.ttf",
+                             "/system/fonts/DroidSans.ttf",
+                             "/System/Library/Fonts/Supplemental/Arial.ttf",
+                             "/Library/Fonts/Arial.ttf"}) {
+        if (Theme::body_font) break;
+        std::error_code error;
+        if (!std::filesystem::exists(path, error)) continue;
+        Theme::body_font = io.Fonts->AddFontFromFileTTF(path, size);
+        if (!Theme::body_font) continue;
+        Theme::title_font = io.Fonts->AddFontFromFileTTF(path, size * 2.f);
+    }
+    if (!Theme::body_font) {
         ImFontConfig config;
-        config.SizePixels = font_size;
+        config.SizePixels = size;
         io.Fonts->AddFontDefault(&config);
     }
+}
+
+extern "C" void video_menu_queue(int take);   // video.c: the graphics queue, shared with the game's renderer
+
+/// The fonts made again when the text's size changed (the window's or the menu's size), once it has stayed the same for a
+/// moment: letters made at another size and stretched are soft (32 pixels shown at 64 on a 4K display). Between two frames.
+void Overlay::FitFonts(float size) {
+    if (size != font_wanted) {
+        font_wanted = size;
+        font_steady = 0;
+    } else if (font_steady < 15) {
+        ++font_steady;
+    }
+    if (size == font_size || (fonts_fitted && font_steady < 15)) return;
+    fonts_fitted = true;
+#ifdef RF_OPENGL
+    if (opengl) {
+        ImGui_ImplOpenGL3_DestroyFontsTexture();   // (its NewFrame makes the new one)
+        LoadFonts(size);
+        return;
+    }
+#endif
+    LoadFonts(size);
+    video_menu_queue(1);
+    ImGui_ImplVulkan_CreateFontsTexture();   // (waits for the frames drawn with the old one)
+    video_menu_queue(0);
 }
 
 Overlay::~Overlay() {
@@ -1124,7 +1172,10 @@ void Overlay::BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_f
     static const ImGuiStyle base_style = ImGui::GetStyle();
     ImGui::GetStyle() = base_style;
     ImGui::GetStyle().ScaleAllSizes(scale);
-    io.FontGlobalScale = 24.f * scale / font_size;
+    // whole pixels, the size the fonts are made at: each letter is shown as it was drawn (past 96, an 8K display, they are stretched)
+    const float text = std::round(24.f * scale);
+    FitFonts(std::min(text, 96.f));
+    io.FontGlobalScale = text / font_size;
 
     new_frame();
     ImGui::NewFrame();

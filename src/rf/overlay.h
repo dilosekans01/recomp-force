@@ -532,6 +532,9 @@ private:
     void DrawHint(float scale, float width, float height);
     void DrawOnlineHelp(float scale, float width, float height);   ///< recomp-force: Local Play's help for online play, the room's code
     void DrawFps(float scale, float width);
+    /// The fonts made at `size` pixels; made again at another size once the text has stayed at it for a moment
+    void LoadFonts(float size);
+    void FitFonts(float size);
     /// One frame of the menu up to ImGui::Render, after the backend's `new_frame`; the backend then draws it.
     void BuildFrame(std::uint32_t width, std::uint32_t height, void (*new_frame)());
     void PlayerChanged(bool layout);
@@ -555,7 +558,10 @@ private:
     ImGuiContext* context{};
     bool backend_ready = false;
     bool opengl = false; ///< The backend is OpenGL's (InitOpenGL), not Vulkan's
-    float font_size = 32.f;
+    float font_size = 32.f;          ///< What the fonts are made at now (LoadFonts)
+    float font_wanted = 0.f;         ///< FitFonts: the size last asked for, for so many frames
+    int font_steady = 0;
+    bool fonts_fitted = false;
     double previous_time = 0.0;
     int tab = 0;
     int requested_tab = -1;
