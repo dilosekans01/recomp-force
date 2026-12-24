@@ -508,7 +508,7 @@ void vgl_frame(const VglFrame *f) {
         if (state < 0) { at = getenv("PWR_GL_SHOT"); state = at && *at; t0 = SDL_GetPerformanceCounter(); }
         if (state && at && (double)(SDL_GetPerformanceCounter() - t0) / (double)SDL_GetPerformanceFrequency() >= atof(at)) {
             uint8_t *px = malloc((size_t)f->w * (size_t)f->h * 4);
-            char name[64]; snprintf(name, sizeof name, "user/gl-shot-%d.ppm", atoi(at));
+            char name[64]; snprintf(name, sizeof name, "user/gl-shot-%.*s.ppm", (int)strcspn(at, ","), at);   /* (20,20.01,20.02: frames in a row) */
             if (px) {
                 glPixelStorei(GL_PACK_ALIGNMENT, 4); glReadBuffer(test_fb ? GL_COLOR_ATTACHMENT0 : GL_BACK);
                 if (!test_fb && target.id && !rf_overlay_launcher_mode() && getenv("PWR_GL_SHOT_TARGET")) {   /* before the menu and counters: a window nobody sees reads back black (tests on a PC) */

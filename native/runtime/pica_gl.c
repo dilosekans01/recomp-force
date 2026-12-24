@@ -677,6 +677,9 @@ static int gl_owner(void) { return state == 1 && pthread_equal(owner, pthread_se
 static atomic_int owed_ask;
 static void wb_issue(Surf *s) {
     if (s->wb_fence && s->by_vblank) s->unread++;   /* (one read out for the VBlank that nobody wanted) */
+    /* one put off keeps what was written over its first bytes since it was drawn: forgotten, the glow's old picture landed
+       over the depth buffer's fill, and the scene drew against it (half a second of flicker after a quick load; 2026-12-23) */
+    const uint32_t sup = s->owed ? s->sup : 0;
     s->owed = 0; s->by_vblank = 0;
     const uint32_t w = s->w, h = s->h, S = (uint32_t)cur_scale;
     GLuint from = s->tex;
@@ -685,7 +688,7 @@ static void wb_issue(Surf *s) {
         blit_color(s->tex, 0, 0, (GLint)(w * S), (GLint)(h * S), s->down, 0, 0, (GLint)w, (GLint)h, GL_LINEAR);
         from = s->down;
     }
-    if (s->fmt == 0 && !cs_read(from, w, h, &s->ssbo, &s->ssbo_map, &s->ssbo_have, &s->wb_fence)) { s->by_cs = 1; s->wb_pending = 1; s->sup = 0; return; }
+    if (s->fmt == 0 && !cs_read(from, w, h, &s->ssbo, &s->ssbo_map, &s->ssbo_have, &s->wb_fence)) { s->by_cs = 1; s->wb_pending = 1; s->sup = sup; return; }
     s->by_cs = 0;
     read_from(from);
     if (!s->pbo) { glGenBuffers(1, &s->pbo); glBindBuffer(GL_PIXEL_PACK_BUFFER, s->pbo); glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)w * h * 4, NULL, GL_STREAM_READ); }
@@ -694,7 +697,7 @@ static void wb_issue(Surf *s) {
     glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     if (s->wb_fence) glDeleteSync(s->wb_fence);   /* an older read-back nobody needed: this one stands for it */
     s->wb_fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    s->wb_pending = 1; s->sup = 0;
+    s->wb_pending = 1; s->sup = sup;
 }
 #ifdef __SWITCH__
 /* (EGL's own answer: the GX worker's context is made current without SDL, video_gl.c bind_surfaceless, and SDL said there
@@ -1071,15 +1074,16 @@ static void tex_upload(Tex *t) {
 /* a texture pack's replacement once its PNG has loaded (rf/textures.cpp): level 0 from it, the levels below by the driver,
    down past the game's own by its scale */
 /* BC7 blocks (a pack in one file, bc7_pack.h), its own levels: nothing to unpack, a quarter of the memory. At most
-   REP_BYTES of them between two frames: a door brings dozens of textures at once, and the game's own show meanwhile */
-#define REP_BYTES (3u << 20)
-static double rep_since; static uint32_t rep_sent;
+   REP_MS of uploads in one of the game's frames: a door or a match's start brings dozens of textures at once (on the
+   Switch 85 ms more in one frame, 2026-12-23), and the game's own show meanwhile. Nothing shown for 50 ms, a load: again */
+#define REP_MS 3.0
+extern unsigned g_gsp_top_swaps;   /* gsp.c: the game's frames */
+static double rep_since, rep_ms; static unsigned rep_swap;
 static int bc7_ok;   /* the driver has it (pica_gl_init) */
-static int rep_wait(uint32_t bytes) {
-    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); const double now = (double)ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6;
-    if (now - rep_since > 12) { rep_since = now; rep_sent = 0; }
-    if (rep_sent && rep_sent + bytes > REP_BYTES) return 1;
-    rep_sent += bytes; return 0;
+static double rep_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (double)ts.tv_sec * 1e3 + ts.tv_nsec * 1e-6; }
+static int rep_wait(double now) {
+    if (g_gsp_top_swaps != rep_swap || now - rep_since > 50) { rep_swap = g_gsp_top_swaps; rep_since = now; rep_ms = 0; }
+    return rep_ms >= REP_MS;
 }
 static uint32_t bc7_size(uint32_t w, uint32_t h) { return ((w + 3) / 4) * ((h + 3) / 4) * 16; }
 static GLuint tex_new_bc7(uint32_t w, uint32_t h, int levels, const uint8_t *b) {
@@ -1101,7 +1105,8 @@ static void tex_replace(Tex *t) {
     if (r < 0) { t->rep_key = 0; return; }
     if (r == 0 || !rw || !rh) return;
     const int bc7 = rf_texture_bc7(t->rep_key);
-    if (bc7 && rep_wait(bc7_size(rw, rh))) return;
+    const double began = bc7 ? rep_now() : 0;
+    if (bc7 && rep_wait(began)) return;
     int extra = 0; while (extra < 6 && (t->w << (extra + 1)) <= rw && (t->h << (extra + 1)) <= rh) extra++;
     int levels = 1; while (levels < t->levels + extra && (rw >> levels) >= 1 && (rh >> levels) >= 1) levels++;
     if (bc7 && !t->glyph_sheet) { if (levels > bc7) levels = bc7; t->rep = tex_new_bc7(rw, rh, levels, px); }
@@ -1118,6 +1123,7 @@ static void tex_replace(Tex *t) {
         if (levels > 1) glGenerateMipmap(GL_TEXTURE_2D);
     }
     rf_texture_done(t->rep_key);
+    if (bc7) rep_ms += rep_now() - began;
     t->rep_extra = extra;
     g_vk_tex_uploads++;
 }
