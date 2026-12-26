@@ -18,6 +18,7 @@ int rf_settings_frame_rate(void);
    with their IDs (ini/skuinfo) */
 #define RF_PROGRAM_USA 0x000400000016E300ull
 #define RF_PROGRAM_EUR 0x0004000000175200ull
+#define RF_PROGRAM_JPN 0x000400000016CE00ull
 extern uint64_t g_program_id;
 /* The game's language (a 3DS system language: 1 English, 2 French, 5 Spanish, 3 German, 4 Italian, 8 Dutch) and the
    console region (1 USA, 2 Europe): the European release's, or what the language needs */
@@ -296,6 +297,7 @@ int rf_glyph_sheet(const uint8_t *level0, uint32_t w, uint32_t h, int fmt);   /*
 void rf_glyph_patch(int sheet, uint8_t *rgba, uint32_t w, uint32_t h);
 unsigned rf_glyph_version(void);
 void rf_glyph_bump(void);   /* sheets found late: the renderer identifies its textures again (pica_vk.c) */
+#define RF_FONT_PAGES 23   /* the most texture pages a font of the game holds (its header's room for them, +0x08 to +0x64): the Japanese ones pass 8 */
 void ff_glyph_font_used(uint32_t font);   /* ff_glyphs.cpp: the port lays out icons in this font (anark_draw.cpp): its pages scanned if they were not */
 /* The pause's Controls page names play's buttons in a menu (compositor.cpp ControlsIcons): the game's face icon (0-3:
    A, B, X, Y) that shows now the pad button play binds control (C_*) to, -1 when none does (pad_button: that button,

@@ -1,6 +1,6 @@
 // recomp-force's launcher: what the program shows when it is started on its own (no options). It is the settings menu
 // (src/rf/overlay.cpp, the same as in play) with Play, the game file and the native code on its Game tab:
-//   - the game file: the player's decrypted Federation Force dump (USA or Europe), typed in or chosen with the system's file dialog,
+//   - the game file: the player's decrypted Federation Force dump (USA, Europe or Japan), typed in or chosen with the system's file dialog,
 //     kept in user/rf/game-path.txt;
 //   - the native code: the game's code recompiled from that dump (tools/rf/recomp/build_module.py, shipped in recomp/),
 //     built once into user/rf/recomp/. The build tools (Python on Windows, or on Linux when the system has none; Zig;
@@ -581,6 +581,7 @@ struct State {
     std::mutex lock;
     fs::path root, user, settings;
     std::string game, game_note;
+    char game_region = 0;            // (CheckGame: E USA, P Europe, J Japan)
     Code code = Code::Missing;
     std::string code_note;
     float progress = -1.f;
@@ -684,7 +685,8 @@ void Status(const std::string& note, float progress = -1.f) {
 }
 
 // The game file's problems (none: "")
-std::string CheckGame(const std::string& path) {
+std::string CheckGame(const std::string& path, char* of_region = nullptr) {   // (of_region: E USA, P Europe, J Japan)
+    if (of_region) *of_region = 0;
     if (path.empty()) return {};
     std::error_code e;
     const fs::path p = FromUtf8(path);
@@ -692,17 +694,20 @@ std::string CheckGame(const std::string& path) {
     if (fs::file_size(p, e) < (16u << 20)) return "This file is too small to be the game.";
     DumpFile* d = dump_open(path.c_str());   // a compressed one (.zcci) must be whole: its frames' table is at the end
     if (!d) return "This file cannot be read (a compressed game file that is damaged or incomplete?).";
-    // (which game, by its header: the USA and the European release have the same code)
+    // (which game, by its header: the USA, the European and the Japanese release have the same code)
     unsigned char h[0x200];
     std::string wrong;
     const auto le = [&h](int at, int n) { std::uint64_t v = 0; while (n--) v = v << 8 | h[at + n]; return v; };
     bool read = !dump_read(d, 0, h, sizeof h);
     if (read && !std::memcmp(h + 0x100, "NCSD", 4)) read = !dump_read(d, le(0x120, 4) * 0x200, h, sizeof h);
-    if (read && !std::memcmp(h + 0x100, "NCCH", 4) && le(0x118, 8) != RF_PROGRAM_USA && le(0x118, 8) != RF_PROGRAM_EUR) {
-        const char region = static_cast<char>(h[0x159]);   // (its product code, CTR-P-xxxE: E USA, P Europe, J Japan)
-        wrong = std::memcmp(h + 0x150, "CTR-P-BCA", 9) ? "This is another 3DS game: Recomp Force takes Metroid Prime: Federation Force (USA or Europe)."
-              : std::string{"This is "} + (region == 'J' ? "the Japanese" : "another") +
-                " release of the game: Recomp Force takes the USA and European ones.";
+    if (read && !std::memcmp(h + 0x100, "NCCH", 4)) {
+        const std::uint64_t id = le(0x118, 8);
+        if (id == RF_PROGRAM_USA || id == RF_PROGRAM_EUR || id == RF_PROGRAM_JPN) {
+            if (of_region) *of_region = id == RF_PROGRAM_JPN ? 'J' : id == RF_PROGRAM_EUR ? 'P' : 'E';
+        } else {
+            wrong = std::memcmp(h + 0x150, "CTR-P-BCA", 9) ? "This is another 3DS game: Recomp Force takes Metroid Prime: Federation Force (USA, Europe or Japan)."
+                                                           : "This is another release of the game: Recomp Force takes the USA, European and Japanese ones.";
+        }
     }
     dump_close(d);
     return wrong;
@@ -1140,7 +1145,7 @@ void SetGame(const std::string& path) {
     WriteText(S.user / "rf" / "game-path.txt", p + "\n");
     std::scoped_lock lock{S.lock};
     S.game = p;
-    S.game_note = CheckGame(p);
+    S.game_note = CheckGame(p, &S.game_region);
     S.dirty = true;
 }
 
@@ -1445,7 +1450,7 @@ std::string Browse(const std::string& current) {
     of.lpstrFilter = L"3DS game dumps (*.3ds, *.cci, *.cxi, *.zcci, *.zcxi)\0*.3ds;*.cci;*.cxi;*.zcci;*.zcxi\0All files\0*.*\0";
     of.lpstrFile = file;
     of.nMaxFile = 4096;
-    of.lpstrTitle = L"Metroid Prime: Federation Force (USA or Europe), decrypted";
+    of.lpstrTitle = L"Metroid Prime: Federation Force (USA, Europe or Japan), decrypted";
     of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
     return GetOpenFileNameW(&of) ? Narrow(file) : std::string{};
 #elif defined(__APPLE__)
@@ -1455,7 +1460,7 @@ std::string Browse(const std::string& current) {
         for (char c : text) q += c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
         return q + "\"";
     };
-    std::string script = "POSIX path of (choose file with prompt " + quote("Metroid Prime: Federation Force (USA or Europe), decrypted") +
+    std::string script = "POSIX path of (choose file with prompt " + quote("Metroid Prime: Federation Force (USA, Europe or Japan), decrypted") +
                          " of type {\"3ds\", \"cci\", \"cxi\", \"zcci\", \"zcxi\"}";
     std::error_code e;
     const fs::path folder = FromUtf8(current).parent_path();
@@ -1474,7 +1479,7 @@ std::string Browse(const std::string& current) {
 #else
     (void)current;
     const char* cmd = std::system("command -v zenity >/dev/null 2>&1") == 0
-        ? "env -u LD_LIBRARY_PATH zenity --file-selection --title='Metroid Prime: Federation Force (USA or Europe), decrypted' "
+        ? "env -u LD_LIBRARY_PATH zenity --file-selection --title='Metroid Prime: Federation Force (USA, Europe or Japan), decrypted' "
           "--file-filter='3DS game dumps | *.3ds *.cci *.cxi *.zcci *.zcxi' --file-filter='All files | *' 2>/dev/null"
         : "env -u LD_LIBRARY_PATH kdialog --getopenfilename . '*.3ds *.cci *.cxi *.zcci *.zcxi' 2>/dev/null";
     FILE* p = popen(cmd, "r");
@@ -1583,8 +1588,8 @@ struct FoundSave {
     bool backup = false;             // in a launcher's save-backups folder: saves an import replaced
 };
 
-// the game's title folder, in lower case: an emulator's and Checkpoint's, of the USA and the European release (the saves are alike)
-constexpr const char* OwnTitles[] = {"0016e300", "00175200", "0x016e3", "0x01752"};
+// the game's title folder, in lower case: an emulator's and Checkpoint's, of the USA, the European and the Japanese release (the saves are alike)
+constexpr const char* OwnTitles[] = {"0016e300", "00175200", "0016ce00", "0x016e3", "0x01752", "0x016ce"};
 
 fs::path SaveFolder() {   // where the game keeps its saves, from the same working folder (main.c, fs.c)
     const char* dir = std::getenv("PWR_SAVE_DIR");
@@ -2784,7 +2789,7 @@ std::string IssueBody(const ReportFields& f, const std::vector<std::string>& lin
     body += "\n### Your setup\n\n" + or_none(f.setup) +
             "\n\n### Screenshots or video\n\n" + or_none(f.media) +
             "\n\n### Before you send it\n\n"
-            "- [x] I'm playing my own decrypted dump of the USA or European release\n"
+            "- [x] I'm playing my own decrypted dump of the USA, European or Japanese release\n"
             "- [x] The log I attached is from the play session where the problem happened, not from a later start of "
             "the game (I checked its date and time)\n\n"
             "<sub>Sent from recomp-force's REPORT tab, in " + std::string(S.in_game ? "the game's menu" : "the launcher") +
@@ -3104,6 +3109,7 @@ void Publish() {
         s.version = "recomp-force " RF_NATIVE_VERSION;
         s.game = S.game;
         s.game_note = S.game_note;
+        s.game_japanese = S.game_region == 'J';
         s.code = S.code;
         s.code_note = S.code_note;
         s.progress = S.progress;
@@ -3513,7 +3519,7 @@ void ReadGame() {
 #endif
     std::scoped_lock lock{S.lock};
     S.game = game;
-    S.game_note = CheckGame(S.game);
+    S.game_note = CheckGame(S.game, &S.game_region);
 #ifdef __ANDROID__
     if (S.game.empty()) S.game_note = "Choose your game file with Browse...: a decrypted .3ds, .cci, .cxi or .zcci.";
 #elif defined(__SWITCH__)

@@ -311,7 +311,7 @@ void Wrap() {   // the whole heap seen: from its start again (and what changed t
 }
 // Whole strings said differently (2026-11-24, the briefing of the user's save still said the aim uses motion controls,
 // CONFIG A, by default): a string whose first kHead characters have this hash is written over with `text` (never longer
-// than it was). One for each language (the French and Spanish of both regions begin alike).
+// than it was; {tp:} or {vs:} its first tag). One for each language (the French and Spanish of both regions begin alike).
 constexpr u32 kHead = 33;
 struct Reword { u32 hash; const char16_t* text; };   // (\u05D0: the right stick's icon, a mouse's with the keyboard)
 const Reword kRewords[] = {
@@ -320,11 +320,13 @@ const Reword kRewords[] = {
     {0x8A880331u, u"{tp:0.03}Gezielt wird mit \u05D0: Schema B{p}{clr:FF9F00}Zielkorrektur{/clr}. Sie k\u00F6nnen die Steuerung{p}im Men\u00FC {clr:FF9F00}Steuerung{/clr} \u00E4ndern.{/tp}"},
     {0x6F7882AFu, u"{tp:0.03}Mira con \u05D0: Config. B{p}{clr:FF9F00}Mira libera{/clr}. Puoi cambiare i comandi{p}dal menu {clr:FF9F00}Comandi{/clr}.{/tp}"},
     {0xED1D57C3u, u"{tp:0.03}Apunta con \u05D0 ({clr:FF9F00}mirilla{/clr}).{p}Puedes cambiar los controles{p}en el men\u00FA de {clr:FF9F00}controles{/clr}.{/tp}"},
+    {0x6E961663u, u"{vs:16}{tp:0.07}{rb}照準{/rb}{rt}しょうじゅん{/rt}は\u05D0で{rb}操作{/rb}{rt}そうさ{/rt}する。{p}タイプ Bの{clr:FF9F00}フリーエイム{/clr}だ。{p}"
+                  u"{clr:FF9F00}コントロール{/clr}で{rb}設定{/rb}{rt}せってい{/rt}を{rb}変更{/rb}{rt}へんこう{/rt}できる。{/tp}{/vs}"},
 };
 // How the game's texts say which Circle Pad, after its icon (a space between or not): right and left in each language
 struct Side { const char16_t* word; bool right; };
 const Side kSides[] = {
-    {u"(R)", true}, {u"(L)", false},                          // English, German
+    {u"(R)", true}, {u"(L)", false},                          // English, German, Japanese
     {u"(D)", true}, {u"(G)", false}, {u"(S)", false}, {u"(I)", false},   // French, Italian, Spanish: D right, G, S, I left
     {u"dcho.", true}, {u"izdo.", false}, {u"(derecho)", true}, {u"(izquierdo)", false},   // the European Spanish
 };
@@ -390,7 +392,7 @@ void Sticks() {
             patched++;
         } else if (c(a) == '(' && (c(a + 2) == 'R' || c(a + 2) == 'L') && c(a + 4) == ')' && c(a + 6) == kPad) {   // (R)ʤ (L)ʤ
             wr16(a, c(a + 2) == 'R' ? kCStick : kPad); Shorten(a, 3); patched++;
-        } else if (c(a) == '{' && c(a + 2) == 't' && RewordAt(a, stop)) {
+        } else if (c(a) == '{' && (c(a + 2) == 't' || c(a + 2) == 'v') && RewordAt(a, stop)) {
             patched++;
         }
     }

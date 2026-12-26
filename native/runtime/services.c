@@ -155,7 +155,7 @@ static void cfg_block(uint32_t id, uint8_t *out, uint32_t size) {
         memcpy(out, st, size < sizeof st ? size : sizeof st); return;
     }
     case 0x000A0002: out[0] = (uint8_t)rf_settings_language(); return;   /* language: the launcher's (English by default) */
-    case 0x000B0000: if (size >= 4) { out[2] = 0; out[3] = 49; } return; /* country: USA (49), no province */
+    case 0x000B0000: if (size >= 4) { out[2] = 0; out[3] = rf_settings_region() ? 49 : 1; } return; /* country: USA (49), or Japan (1) for its release; no province */
     case 0x000A0000: utf16_name(rf_settings_player_name(), out, size); return;   /* username (UTF-16): the player's name */
     case 0x000A0001: if (size >= 2) { out[0] = 1; out[1] = 1; } return;   /* birthday: month, day */
     case 0x00090000: { extern uint64_t uds_friend_code_seed(void); const uint64_t s = uds_friend_code_seed(); memcpy(out, &s, size < 8 ? size : 8); return; }   /* local friend code seed: this copy's own (uds.c) */
@@ -180,7 +180,7 @@ static void cfg_handle(KThread *t, uint32_t *cmd, KObject *s) {
         k_trace("cfg: GetConfigInfoBlk2 %08x size %u", blk, size);
         cmd[0] = HDR(1, 1, 2); cmd[1] = RES_OK; cmd[2] = (size << 4) | 0xC; cmd[3] = ptr; return; }
     /* the region: USA, or Europe for German, Italian and Dutch, the languages the game shows only there (the country
-       stays USA, as the emulator-based 1.x left it) */
+       stays USA, as the emulator-based 1.x left it); Japan for the Japanese release */
     case 0x02: cmd[0] = HDR(2, 2, 0); cmd[1] = RES_OK; cmd[2] = (uint32_t)rf_settings_region(); return;   /* SecureInfoGetRegion */
     case 0x03: cmd[0] = HDR(3, 3, 0); cmd[1] = RES_OK; cmd[2] = 0x12345678; cmd[3] = 0x9abcdef0 & 0xffff; return;   /* GenHashConsoleUnique */
     case 0x04: cmd[0] = HDR(4, 2, 0); cmd[1] = RES_OK; cmd[2] = rf_settings_region() == 1; return;   /* GetRegionCanadaUSA */

@@ -51,7 +51,7 @@ u32 scanned_at;   // SDL_GetTicks of the last scan
 bool IsFont(u32 at) {
     if (!Heap(at) || !Heap(at + 0x988)) return false;
     const u32 n = rd32(at + 4), line = rd16(at + 0x64);
-    if (n < 1 || n > 8 || line < 6 || line > 96) return false;
+    if (n < 1 || n > RF_FONT_PAGES || line < 6 || line > 96) return false;
     const u32 a = at + 0x41 * 0x18 - 0x264;   // 'A'
     return Heap(a + 0x18) && rd16(a + 0x16) == 0x41 && rd32(at + 0x74) < 4096 && Heap(rd32(at + 0x78)) && Heap(rd32(at + 0x7C));
 }
@@ -652,7 +652,7 @@ extern "C" void rf_glyph_bump(void);
 extern "C" void ff_glyph_font_used(u32 font) {
     std::lock_guard<std::mutex> g(lock);
     if (!IsFont(font)) return;
-    const u32 n = std::min<u32>(rd32(font + 4), 8);
+    const u32 n = std::min<u32>(rd32(font + 4), RF_FONT_PAGES);
     bool known = true;
     for (u32 k = 0; k < n && known; k++) {
         const u32 r = Resource(rd32(font + 8 + 4 * k));

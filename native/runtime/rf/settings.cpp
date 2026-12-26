@@ -272,10 +272,12 @@ extern "C" int rf_settings_wide_culling(void) {
 }
 
 extern "C" int rf_settings_language(void) {
+    if (g_program_id == RF_PROGRAM_JPN) return 0;   // (Japanese: its files hold no other)
     return MSR::GetOverlay().GetPlayerSettings().language;
 }
 
 extern "C" int rf_settings_region(void) {
+    if (g_program_id == RF_PROGRAM_JPN) return 0;
     if (g_program_id == RF_PROGRAM_EUR) return 2;
     const int language = rf_settings_language();
     for (const auto& l : MSR::Languages) {

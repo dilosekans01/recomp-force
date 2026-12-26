@@ -193,7 +193,8 @@ void Image(const Element& e, std::vector<RfAnarkQuad>& out) {
     out.push_back(q);
 }
 
-// the characters of a text's string (at most 255)
+// the characters of a text's string (at most kTextMax: the Japanese ones, with their readings, pass 1800)
+constexpr int kTextMax = 2048;
 int TextChars(u32 p, std::uint16_t* c, int max) {
     if (!Heap(p)) return 0;
     if (rd32(p) == p + 12) p += 12;   // a string object: its characters follow it
@@ -228,8 +229,8 @@ struct Font {
 // a text element's string laid out as the game does; or another string in its font, color and place (nowrap: one line)
 void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap, std::vector<RfAnarkQuad>& out, float alpha = -1.f, u32 font_id = 0);
 void Text(const Element& e, std::vector<RfAnarkQuad>& out) {
-    std::uint16_t chars[256];
-    const int nc = TextChars(rd32(e.def + 0x70), chars, 255);
+    std::uint16_t chars[kTextMax];
+    const int nc = TextChars(rd32(e.def + 0x70), chars, kTextMax);
     TextWith(e, chars, nc, false, out);
 }
 // (set while a text is laid out flat for the port's card, ff_anark_flat_text: its place, and its box's width for its lines,
@@ -255,9 +256,16 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
     Font f; f.at = Resource(font_id ? font_id : rd32(e.def + 0x78));   // (font_id: another element's font, in this one's place)
     if (!Heap(f.at) || !Heap(f.at + 0x988)) return;
     f.spacing = S16(f.at + 0x6A); f.line = rd16(f.at + 0x64); f.ascent = rd16(f.at + 0x66);
-    const u32 pages = std::min<u32>(rd32(f.at + 4), 8);
-    Texture page[8];
-    for (u32 p = 0; p < pages; p++) page[p] = TextureOf(rd32(f.at + 8 + 4 * p));
+    // (a font's own size: 1 for the Western ones; the Japanese are one drawing, the small font's 0.5)
+    auto font_scale = [](u32 at) { const float s = F(at + 0x88); return s > .05f && s < 8.f ? s : 1.f; };
+    const float fs = font_scale(f.at);
+    struct Pages { u32 n; Texture tex[RF_FONT_PAGES]; };
+    auto pages_of = [](u32 at) {
+        Pages p; p.n = std::min<u32>(rd32(at + 4), RF_FONT_PAGES);
+        for (u32 k = 0; k < p.n; k++) p.tex[k] = TextureOf(rd32(at + 8 + 4 * k));
+        return p;
+    };
+    const Pages page = pages_of(f.at);
     RfAnarkQuad base{};
     Base(e, base);
     if (alpha >= 0.f) base.rgba[3] = alpha;   // (the port's words in a hidden element's font)
@@ -265,14 +273,17 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
     const float W = flat ? flat->width : F(e.def + 0x54), H = F(e.def + 0x58);
     const u32 flags = flat ? 1u : rd16(e.def + 0x66);   // (flat: each line in the middle, from the top)
     const int align = static_cast<int>(flags & 3), valign = static_cast<int>((flags >> 2) & 3);
-    const bool wrap = !(flags & 0x40) && !nowrap;
+    const bool wrap = !(flags & 0x40) && !nowrap, no_readings = flags & 0x200;   // (0x200: as the mission list's)
     // The string's markup (the game's text tags): {p} a new line; {clr:RRGGBB}..{/clr} a color; {ts:S}..{/ts} a size;
-    // {vs:N}..{/vs} the lines' spacing changed by N; others ({tp:..} the typewriter's pace, {sys}, {0} slots the game fills
-    // before) left out.
+    // {vs:N}..{/vs} the lines' spacing (the font's own without one); {rb}..{/rb}{rt}..{/rt} a word and its reading over it (the Japanese
+    // text's); others ({tp:..} the typewriter's pace, {sys}, {0} slots the game fills before) left out.
     struct G { u32 entry, index; float adv, scale, vs; std::uint16_t ch; bool tinted; float rgb[3]; };
     std::vector<G> g;
+    struct Reading { int first, end; std::vector<std::uint16_t> ch; };
+    std::vector<Reading> readings;
     {
-        std::vector<float> scales{1.f}, spacings{0.f};
+        std::vector<float> scales{fs}, spacings{static_cast<float>(S16(f.at + 0x6C))};   // (the font's own spacing: 0 in the Western ones)
+        int word = -1; bool reading = false;
         std::vector<std::array<float, 3>> colors;
         for (int i = 0; i < nc; i++) {
             if (chars[i] == '{') {
@@ -291,13 +302,21 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
                         colors.push_back({static_cast<float>((v >> 16) & 0xff) / 255.f, static_cast<float>((v >> 8) & 0xff) / 255.f, static_cast<float>(v & 0xff) / 255.f});
                     }
                     else if (tag == "/clr") { if (!colors.empty()) colors.pop_back(); }
-                    else if (tag.rfind("ts:", 0) == 0) scales.push_back(std::clamp(num(3), .1f, 8.f));
+                    else if (tag.rfind("ts:", 0) == 0) scales.push_back(fs * std::clamp(num(3), .1f, 8.f));
                     else if (tag == "/ts") { if (scales.size() > 1) scales.pop_back(); }
                     else if (tag.rfind("vs:", 0) == 0) spacings.push_back(num(3));
                     else if (tag == "/vs") { if (spacings.size() > 1) spacings.pop_back(); }
+                    else if (tag == "rb") word = static_cast<int>(g.size());
+                    else if (tag == "/rb") { if (word >= 0 && static_cast<int>(g.size()) > word) readings.push_back({word, static_cast<int>(g.size()), {}}); word = -1; }
+                    else if (tag == "rt") reading = true;
+                    else if (tag == "/rt") reading = false;
                     i = j;
                     continue;
                 }
+            }
+            if (reading) {
+                if (!readings.empty() && !no_readings) readings.back().ch.push_back(chars[i]);
+                continue;
             }
             G c{0, 0, 0.f, scales.back(), spacings.back(), flat && chars[i] == 10 ? static_cast<std::uint16_t>(32) : chars[i], !colors.empty(), {}};
             if (c.tinted) for (int k = 0; k < 3; k++) c.rgb[k] = colors.back()[static_cast<std::size_t>(k)];
@@ -336,8 +355,8 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
     for (std::size_t L = 0; L < lines.size(); L++) {
         float sc = 0.f, vs = 0.f;
         for (int i = lines[L].first; i < lines[L].second; i++) { sc = std::max(sc, g[static_cast<std::size_t>(i)].scale); vs = g[static_cast<std::size_t>(i)].vs; }
-        if (sc <= 0.f) sc = 1.f;
-        line_h[L] = static_cast<float>(f.line) * sc + (L + 1 < lines.size() ? vs : 0.f);
+        if (sc <= 0.f) sc = fs;
+        line_h[L] = (static_cast<float>(f.line) + (L + 1 < lines.size() ? vs : 0.f)) * sc;
         total_h += line_h[L];
     }
     float top = 0.f;
@@ -345,33 +364,63 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
     else if (valign == 2) top = std::floor(H - total_h);
     float m[16]; Matrix(e.inst, m);
     if (flat) std::memcpy(m, flat->m, sizeof m);
+    // the font the game keeps for readings (0x816898), and their size in this text
+    Font rf; Pages own{}; float rs = 0.f;
+    if (!readings.empty() && !no_readings) {
+        rf.at = rd32(0x816898u);
+        if (!Heap(rf.at) || !Heap(rf.at + 0x988)) rf.at = f.at;
+        const float part = F(e.def + 0x7C);
+        if (part > .05f && part < 8.f) { rs = font_scale(rf.at) * part; own = pages_of(rf.at); }
+    }
     float y = top;
     for (std::size_t L = 0; L < lines.size(); L++) {
         float T = 0.f, sc = 0.f;
         for (int i = lines[L].first; i < lines[L].second; i++) { T += g[static_cast<std::size_t>(i)].adv; sc = std::max(sc, g[static_cast<std::size_t>(i)].scale); }
-        if (sc <= 0.f) sc = 1.f;
+        if (sc <= 0.f) sc = fs;
         float x = 0.f;
         if (align == 1) x = static_cast<float>(static_cast<int>(W - T) >> 1);
         else if (align == 2) x = static_cast<float>(static_cast<int>(W - T));
         const float baseline = y + static_cast<float>(f.ascent) * sc;
+        // one glyph of a font at the pen: its picture starts its own offset (+0x14) from there
+        auto glyph = [&](const Pages& p, u32 entry, float pen, float base_y, float scale, const G& c, std::uint16_t ch) {
+            const u32 pg = rd8(entry + 0x15) & 0x7f;
+            const float u0 = F(entry), v0 = F(entry + 4), u1 = F(entry + 8), v1 = F(entry + 12);
+            if (pg >= p.n || !p.tex[pg].ok || !(u1 > u0) || !(v1 > v0)) return;
+            RfAnarkQuad q = base;
+            if (c.tinted) for (int k = 0; k < 3; k++) q.rgba[k] = c.rgb[k];
+            q.tex = p.tex[pg].tex; q.dim = p.tex[pg].dim; q.fmt = p.tex[pg].fmt; q.additive = 0;
+            q.ch = ch;
+            const float x0 = pen + static_cast<float>(S8(entry + 0x14)) * scale, x1 = x0 + (u1 - u0) * p.tex[pg].w * scale;
+            const float y0 = base_y - static_cast<float>(rd8(entry + 0x13)) * scale, y1 = y0 + (v1 - v0) * p.tex[pg].h * scale;
+            const float lx[4] = {x0, x0, x1, x1}, ly[4] = {y0, y1, y1, y0};
+            const float lu[4] = {u0, u0, u1, u1}, lv[4] = {v0, v1, v1, v0};
+            for (int k = 0; k < 4; k++) { Corner(m, lx[k], ly[k], q.bx[k], q.by[k]); q.u[k] = lu[k]; q.v[k] = lv[k]; }
+            out.push_back(q);
+        };
         for (int i = lines[L].first; i < lines[L].second; i++) {
             const G& c = g[static_cast<std::size_t>(i)];
-            if (c.entry) {
-                const u32 pg = rd8(c.entry + 0x15) & 0x7f;
-                const float u0 = F(c.entry), v0 = F(c.entry + 4), u1 = F(c.entry + 8), v1 = F(c.entry + 12);
-                if (pg < pages && page[pg].ok && u1 > u0 && v1 > v0) {
-                    RfAnarkQuad q = base;
-                    if (c.tinted) for (int k = 0; k < 3; k++) q.rgba[k] = c.rgb[k];
-                    q.tex = page[pg].tex; q.dim = page[pg].dim; q.fmt = page[pg].fmt; q.additive = 0;
-                    q.ch = c.ch;
-                    const float x0 = x, x1 = x0 + (u1 - u0) * page[pg].w * c.scale;
-                    const float y0 = baseline - static_cast<float>(rd8(c.entry + 0x13)) * c.scale, y1 = y0 + (v1 - v0) * page[pg].h * c.scale;
-                    const float lx[4] = {x0, x0, x1, x1}, ly[4] = {y0, y1, y1, y0};
-                    const float lu[4] = {u0, u0, u1, u1}, lv[4] = {v0, v1, v1, v0};
-                    for (int k = 0; k < 4; k++) { Corner(m, lx[k], ly[k], q.bx[k], q.by[k]); q.u[k] = lu[k]; q.v[k] = lv[k]; }
-                    out.push_back(q);
+            for (const Reading& r : readings) {
+                if (r.first != i || r.ch.empty() || !c.entry || !(rs > 0.f)) continue;
+                // its reading, as the game does (0x2D28C0..0x2D35C8): in the middle of the word from where its first picture
+                // starts, a line of the readings' font over the word's line
+                float word = 0.f, wide = 0.f;
+                for (int k = r.first; k < std::min(r.end, lines[L].second); k++) word += g[static_cast<std::size_t>(k)].adv;
+                std::vector<u32> entries; u32 at = 0;
+                for (const std::uint16_t ch : r.ch) {
+                    u32 en = rf.glyph(ch, &at);
+                    if (!en) en = rf.glyph('?', &at);
+                    entries.push_back(en);
+                    if (en) wide += static_cast<float>(S16(rf.at + 0x6A) + S8(en + 0x10) + S8(en + 0x14)) * rs;
+                }
+                float pen = x + static_cast<float>(S8(c.entry + 0x14)) * c.scale + (word - wide) * .5f;
+                const float over = baseline - fs * static_cast<float>(f.ascent + rd16(rf.at + 0x64)) + rs * static_cast<float>(rd16(rf.at + 0x66));
+                for (std::size_t k = 0; k < entries.size(); k++) {
+                    if (!entries[k]) continue;
+                    glyph(own, entries[k], pen, over, rs, c, r.ch[k]);
+                    pen += static_cast<float>(S16(rf.at + 0x6A) + S8(entries[k] + 0x10) + S8(entries[k] + 0x14)) * rs;
                 }
             }
+            if (c.entry) glyph(page, c.entry, x, baseline, c.scale, c, c.ch);
             x += c.adv;
         }
         y += line_h[L];
@@ -388,8 +437,11 @@ const PortWords& Words() {
         de{u"MODs \u02A3", u"Nachrichten \u0279", u"BEREIT \u0287", u"\u0460 halten: Statistik", u"# halten: Teams"},
         it{u"MOD \u02A3", u"Messaggi \u0279", u"OK \u0287", u"Tieni premuto \u0460: statistiche", u"Tieni premuto #: squadre"},
         es{u"MODs \u02A3", u"Mensajes \u0279", u"LISTO \u0287", u"Mantener \u0460: estad\u00EDsticas", u"Mantener #: equipos"},
-        es_europe{u"Mejoras \u02A3", u"Mensajes \u0279", u"A PUNTO \u0287", u"Mantener \u0460: estad\u00EDsticas", u"Mantener #: equipos"};
+        es_europe{u"Mejoras \u02A3", u"Mensajes \u0279", u"A PUNTO \u0287", u"Mantener \u0460: estad\u00EDsticas", u"Mantener #: equipos"},
+        // (characters the Japanese release's font has: 1,045 of them)
+        ja{u"チップ \u02A3", u"メッセージ \u0279", u"出撃 \u0287", u"\u0460長押しで成績を表示", u"# 長押しでチーム表示"};
     switch (rf_settings_language()) {
+    case 0: return ja;
     case 2: return fr;
     case 3: return de;
     case 4: return it;
@@ -1081,7 +1133,7 @@ extern "C" int ff_anark_flat_text(uint32_t inst, float size, float width, RfAnar
 // Online described as the port's (2026-12-15: Blast Ball's Online opens Local Play, and the campaign's opens Local Play's
 // co-op, where the port's online play is; ff_screen.cpp): the game's sentences about Nintendo Network written over in the
 // game's memory where its texts are kept, so the game draws the port's as its own; none longer than the game's. The
-// game's are known by their length and hash, in each language (French and Spanish: the USA's and Europe's).
+// game's are known by their length and hash, in each language (French and Spanish: the USA's and Europe's; Japanese last).
 struct OnlineText { int campaign; char16_t first; u32 n, hash; const char16_t* port; };
 static constexpr char16_t kBlastFr[] = u"Jouez \u00E0 Blast Ball entre{p}amis sur internet, par code.";
 static constexpr char16_t kBlastEs[] = u"Juega a Blast Ball con amigos{p}por internet, con un c\u00F3digo.";
@@ -1098,6 +1150,8 @@ static constexpr OnlineText kOnlineTexts[] = {
     {1, u'S', 96, 0x162A43D8u, u"Bestreite Missionen online!{p}Erstelle ein Team oder tritt{p}per Raumcode einem bei."},
     {1, u'A', 84, 0x9CFA2F44u, u"Affronta le missioni online!{p}Crea una squadra o entra in{p}quella di un amico."},
     {1, u'C', 79, 0x29C5A0C9u, kCampEs}, {1, u'{', 120, 0xD22A9456u, kCampEs},
+    {0, u'{', 56, 0x32E0A404u, u"{vs:4}{ts:1.05}{p}ルームコードを使って{p}友達とオンラインで対戦しよう。{/ts}{/vs}"},
+    {1, u'{', 60, 0xB641C3C5u, u"{vs:6}オンラインでチームを作るか、{p}友達のルームコードで参加して{p}一緒にミッションへ出撃しよう。{/vs}"},
 };
 static constexpr u32 Length(const char16_t* t) { u32 n = 0; while (t[n]) n++; return n; }
 static constexpr bool NoneLonger() { for (const OnlineText& t : kOnlineTexts) if (Length(t.port) > t.n) return false; return true; }

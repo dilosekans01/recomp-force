@@ -86,7 +86,7 @@ body:
     attributes:
       label: Before you send it
       options:
-        - label: I'm playing my own decrypted dump of the USA (000400000016E300) or European (0004000000175200) release
+        - label: I'm playing my own decrypted dump of the USA (000400000016E300), European (0004000000175200) or Japanese (000400000016CE00) release
           required: true
         - label: The log I attached is from the play session where the problem happened, not from a later start of the game (I checked its date and time)
           required: true

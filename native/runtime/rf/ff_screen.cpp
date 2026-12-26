@@ -3170,11 +3170,13 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         uint32_t button = 0;
         for (int i = 0; i < n && !button; i++) if (q[i].kind == 4 && q[i].key == kStart) button = q[i].button;
         if (!button) return 0;
+        // (the Japanese title has the game's name in katakana there, down to 7.5% of the view's height: the word alone, under it)
+        const bool named = rf_settings_region() == 0;
         float u[4] = {1e9f, 1e9f, -1e9f, -1e9f};
         int kept = 0;
         for (int i = 0; i < n; i++) {
             mv[i] = RfOverlayMove{};
-            mv[i].keep = q[i].button == button;
+            mv[i].keep = q[i].button == button && (!named || q[i].kind == 4);
             if (!mv[i].keep) continue;
             kept++;
             float b[4]; bounds(i, b);
@@ -3183,9 +3185,9 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
         if (!kept || !(u[2] > u[0]) || !(u[3] > u[1])) return 0;
         // its height a sixth of the view's at most, no wider than half the view; 3% of the view's height above its bottom
         const float k = camera_k.load(std::memory_order_relaxed);
-        const float sx = std::min({1.f, 240.f / 6.f / (u[2] - u[0]), 400.f * k * .5f / (u[3] - u[1])}), sy = sx / k;
+        const float sx = std::min({1.f, (named ? 240.f * .055f : 240.f / 6.f) / (u[2] - u[0]), 400.f * k * .5f / (u[3] - u[1])}), sy = sx / k;
         pl->sx = sx; pl->sy = sy;
-        pl->x0 = static_cast<int>(std::lround(240.f * .03f - u[0] * sx));
+        pl->x0 = static_cast<int>(std::lround(240.f * (named ? .008f : .03f) - u[0] * sx));
         pl->y0 = static_cast<int>(std::lround(200.f - (u[1] + u[3]) * .5f * sy));
         pl->cards = 0; pl->card_rgba[3] = 0.f;
         menu_sx.store(sx, std::memory_order_relaxed); menu_sy.store(sy, std::memory_order_relaxed);   // (a click on it: a touch)
