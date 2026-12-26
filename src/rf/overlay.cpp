@@ -349,7 +349,7 @@ bool OnOff(const char* label, bool* value) {
     return pressed;
 }
 
-/// The HUD page's grid (2026-12-10, the user: "permit those 3 hud elements to be moveable like we did for a link between
+/// The HUD page's grid (the AUX ammo its fourth piece since 0.0.4, discussion #8) (2026-12-10, the user: "permit those 3 hud elements to be moveable like we did for a link between
 /// screens. so they can be top left, top right, or bottom left of the screen"; A Link Between Screens' grid in Federation
 /// Force's colors): the view in small, its corners each holding the pieces placed there, a button each. A piece is
 /// picked up (its button), then put down where it goes (top left, top right or bottom left; the lower right is the arm
@@ -360,8 +360,8 @@ bool OnOff(const char* label, bool* value) {
 /// Returns whether a place changed.
 int hud_back_frame = -1;   // the frame in which back (B, Escape) put down the piece picked up: it doesn't close the menu too
 template <typename F>
-bool HudGrid(std::array<int, 3>& place, bool fresh, const F& first_piece) {
-    static constexpr std::array<const char*, 3> names{"Life bar", "Score", "Area map"};
+bool HudGrid(std::array<int, 4>& place, bool fresh, const F& first_piece) {
+    static constexpr std::array<const char*, 4> names{"Life bar", "Score", "Area map", "AUX ammo"};
     static int moving = -1;      // the piece picked up (-1: none)
     static int focus_next = -9;  // the button to focus as the grid next draws: a place (0-2), a piece (10 + i)
     static bool dragging = false;   // (by the mouse, its button still down)
@@ -388,7 +388,7 @@ bool HudGrid(std::array<int, 3>& place, bool fresh, const F& first_piece) {
         draw->AddText({at.x + (w - size.x) * .5f, at.y + (h - size.y) * .5f}, Theme::Fade(Theme::TextLight, moving >= 0 ? .85f : .3f), text);
     }
     const float pad = std::round(font * .45f), cw = std::round(w * .36f), ch = std::round(h * .40f);
-    const float gap = std::round(font * .25f), chip_h = std::min(ImGui::GetFrameHeight(), (ch - 4.f * gap) / 3.f);
+    const float gap = std::round(font * .25f), chip_h = std::min(ImGui::GetFrameHeight(), (ch - 5.f * gap) / 4.f);
     const float tray_h = chip_h + 2.f * gap, tray_y = at.y + h + ImGui::GetStyle().ItemSpacing.y;
     const auto cell = [&](int c) {   // 0 top left, 1 top right, 2 bottom left, 3 bottom right; 4 the tray under the view
         if (c == 4) return ImRect({at.x, tray_y}, {at.x + w, tray_y + tray_h});
@@ -447,12 +447,12 @@ bool HudGrid(std::array<int, 3>& place, bool fresh, const F& first_piece) {
         }
         std::vector<int> here;
         if (c == 3) here.push_back(-1);
-        for (int i = 0; i < 3; i++) if (place[static_cast<std::size_t>(i)] == to && c != 3) here.push_back(i);
+        for (int i = 0; i < static_cast<int>(place.size()); i++) if (place[static_cast<std::size_t>(i)] == to && c != 3) here.push_back(i);
         if (c == 4) {   // the tray: "Not shown" at its left, its pieces in a row after it
             const char* label = moving >= 0 ? "Not shown: put it here" : "Not shown";
             const ImVec2 ls = ImGui::CalcTextSize(label);
             draw->AddText({r.Min.x + gap * 2.f, r.Min.y + (tray_h - ls.y) * .5f}, Theme::Fade(Theme::TextLight, moving >= 0 ? .85f : .45f), label);
-            const float x0 = r.Min.x + gap * 4.f + ls.x, each = std::min(cw - 2.f * gap, (r.Max.x - x0 - gap) / 3.f - gap);
+            const float x0 = r.Min.x + gap * 4.f + ls.x, each = std::min(cw - 2.f * gap, (r.Max.x - x0 - gap) / 4.f - gap);
             for (std::size_t k = 0; k < here.size(); k++)
                 chip(here[k], {x0 + static_cast<float>(k) * (each + gap), r.Min.y + gap}, each, moving < 0);
             continue;
@@ -616,8 +616,8 @@ void PlayerSettings::Load(const QString& path) {
     show_cockpit = file.value(QStringLiteral("show_cockpit"), show_cockpit).toBool();
     field_of_view = std::clamp(file.value(QStringLiteral("field_of_view"), field_of_view).toFloat(), 60.f, 120.f);
     {
-        static const char* const keys[3] = {"hud_life", "hud_score", "hud_map"};
-        for (int i = 0; i < 3; i++) {
+        static const char* const keys[4] = {"hud_life", "hud_score", "hud_map", "hud_ammo"};
+        for (int i = 0; i < 4; i++) {
             const int v = file.value(QString::fromLatin1(keys[i]), hud_place[static_cast<std::size_t>(i)]).toInt();
             if (v >= 0 && v < 4) hud_place[static_cast<std::size_t>(i)] = v;   // (3: not shown)
         }
@@ -676,6 +676,7 @@ void PlayerSettings::Save(const QString& path) const {
     file.setValue(QStringLiteral("hud_life"), hud_place[0]);
     file.setValue(QStringLiteral("hud_score"), hud_place[1]);
     file.setValue(QStringLiteral("hud_map"), hud_place[2]);
+    file.setValue(QStringLiteral("hud_ammo"), hud_place[3]);
     file.setValue(QStringLiteral("minimap_size"), minimap_size);
     file.setValue(QStringLiteral("minimap_opacity"), minimap_opacity);
     file.setValue(QStringLiteral("minimap_brightness"), minimap_brightness);
@@ -2659,10 +2660,11 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             // (2026-12-13, the user: "make sure to add the ability to add, move, or remove from the HUD the map, the
             // life bar and the score number": the grid was the page's last part, its Not shown out of sight, and the map
             // had a switch of its own besides)
-            Section("LIFE BAR, SCORE AND MAP");
+            Section("LIFE BAR, SCORE, MAP AND AMMO");
             player_changed |= HudGrid(p.hud_place, fresh, default_focus);
             Note("Choose a piece, then where it goes, or drag it there. Not shown takes it off the view; a corner puts it "
-                 "back. Pieces in one corner stack from the view's edge. The lower right is the arm cannon's.");
+                 "back. Pieces in one corner stack from the view's edge. The lower right is the arm cannon's. AUX ammo: "
+                 "what you carry and how much of it is left, the one in use the larger.");
             if (ImGui::Button("Default places##hudplaces")) {
                 p.hud_place = PlayerSettings{}.hud_place;
                 player_changed = true;
@@ -2670,7 +2672,7 @@ void Overlay::DrawMenu(float scale, bool appearing) {
             if (e.ultrawide_option) {
                 row("HUD within 16:9");
                 player_changed |= OnOff("##hud169", &p.hud_within_16_9);
-                Note("On a screen wider than 16:9, all three where a 16:9 view's corners would be, nearer the middle.");
+                Note("On a screen wider than 16:9, all of them where a 16:9 view's corners would be, nearer the middle.");
             }
             Section("MAP");
             row("Map size");

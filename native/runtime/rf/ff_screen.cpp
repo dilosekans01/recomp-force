@@ -361,6 +361,8 @@ void PieceSize(int piece, float& across, float& down);   // (a HUD piece's size 
 extern std::atomic<float> piece_native[2][4];   // (the life bar's and the score's last frame as the game draws them, further down)
 std::atomic<double> piece_at[2];                // (and when)
 constexpr int kHudHidden = 3;             // a HUD piece's place: none (the HUD page's grid: not shown)
+constexpr int kHudPieces = 4;             // the life bar, the score, the area map, the AUX ammo
+constexpr int kHudDefault[kHudPieces] = {0, 1, 2, 1};
 void MapArt(float a[4]);                  // the map's visible part in the touch screen's buffer
 void MapArtUpdate(const RfAnarkQuad& radar);
 extern "C" float pica_ui_box_tall(void);   // pica_sw.c
@@ -886,7 +888,9 @@ static thread_local std::vector<MenuPic> menu_pics;
 static thread_local std::vector<std::array<float, 4>> menu_rects;   // (its texts' glyphs: what a description must leave clear)
 // The HUD's three buttons and its log (hud_tap; ff_anark_layout, in a mission, before the rest: the log open, the touch
 // screen reads as a menu by its texts): -1 not the HUD's touch screen, 0 the HUD (the rest goes on), 1 its log placed
+static thread_local bool hud_play;   // (this layout's touch screen is the HUD's: its buttons found)
 static int HudButtons(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
+    hud_play = false;
     auto bounds = [&](int i, float b[4]) {
         b[0] = b[1] = 1e9f; b[2] = b[3] = -1e9f;
         for (int k = 0; k < 4; k++) { b[0] = std::min(b[0], q[i].bx[k]); b[1] = std::min(b[1], q[i].by[k]); b[2] = std::max(b[2], q[i].bx[k]); b[3] = std::max(b[3], q[i].by[k]); }
@@ -937,6 +941,7 @@ static int HudButtons(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayP
                 if (told != lit) { told = lit; static const char* const nm[4] = {"none", "the log", "the map near the player", "the whole map"}; std::fprintf(stderr, "hud: its touch screen shows %s\n", nm[lit + 1]); }
             }
             if (bs.size() != 3) return -1;
+            hud_play = true;
             // the log open (its button lit; 2026-12-10, the user: "It should be a toggle that sits in the center of the screen.
             // You can just keep the dark background behind it. remove that top bar ... and center the bonus objective on the
             // bottom of the log"): its panel (what lies between the buttons' column and the ammo's, by 80..255) of its own
@@ -989,6 +994,68 @@ static int HudButtons(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayP
         }
     return -1;
 }
+// The AUX ammo (discussion #8, "an ammo counter available for the custom hud ... to see how much aux ammo i have used or have
+// left"): the touch screen's column at its right, one slot a kind carried: its icon (44 units, the kind in use, in the
+// column's middle; 34 the ones over and under it) and its count on a small backing across the icon's lower edge. Each slot
+// goes in a row on the view, the column's top at the row's left, at the HUD page's place for it (HudPieceRect's piece 3);
+// not the column's backgrounds, its frame's button prompts (all of one symbol, the one with the 10 x 50 brackets) nor the
+// dots of what the Mech can carry. (A key, the only thing carried then, has no count: its icon, 72 units, as the others'.)
+struct AmmoSlot { float bx, by, lo, count, fit; };   // (its icon's middle and lower edge; its count's middle across; its icon's scale)
+constexpr float kAmmoScale = .62f;                                        // (of the view's 240 units)
+constexpr float kAmmoCount = 1.35f;                                       // (its count that much larger beside the icon)
+constexpr float kAmmoLeft = 23.f, kAmmoRight = 35.f, kAmmoUp = 23.f, kAmmoDown = 34.f;   // (a slot around its icon's middle)
+std::atomic<float> ammo_span[2];   // the row's slots' middles, first and last (the touch screen's bx), eased as the kinds slide by
+std::atomic<double> ammo_at{0.};   // (when it was last there)
+static int AmmoSlots(const RfAnarkQuad* q, int n, AmmoSlot* slot, int most, std::vector<signed char>& of) {
+    auto bounds = [&](int i, float b[4]) {
+        b[0] = b[1] = 1e9f; b[2] = b[3] = -1e9f;
+        for (int k = 0; k < 4; k++) { b[0] = std::min(b[0], q[i].bx[k]); b[1] = std::min(b[1], q[i].by[k]); b[2] = std::max(b[2], q[i].bx[k]); b[3] = std::max(b[3], q[i].by[k]); }
+    };
+    of.assign(static_cast<std::size_t>(n), -1);
+    uint32_t frame = 0;
+    for (int i = 0; i < n && !frame; i++) {
+        float b[4]; bounds(i, b);
+        if (q[i].kind == 2 && b[3] < 84.f && std::fabs(b[2] - b[0] - 10.f) < 2.f && std::fabs(b[3] - b[1] - 50.f) < 4.f) frame = q[i].button;
+    }
+    int slots = 0;
+    for (int i = 0; i < n && slots < most; i++) {
+        if (q[i].kind != 2 || q[i].masked || q[i].additive || (frame && q[i].button == frame) || (q[i].layer & 15) == 7) continue;
+        float b[4]; bounds(i, b);
+        const float w = b[2] - b[0], h = b[3] - b[1], cy = (b[1] + b[3]) * .5f;
+        if (w < 28.f || w > 76.f || std::fabs(w - h) > 3.f || cy < 24.f || cy > 50.f) continue;
+        slot[slots] = {(b[0] + b[2]) * .5f, cy, b[0], cy - 13.f, std::min(1.f, 46.f / w)};
+        of[static_cast<std::size_t>(i)] = static_cast<signed char>(slots++);
+    }
+    for (int i = 0; i < n && slots; i++) {   // the counts: their backings and digits
+        if ((q[i].kind != 2 && q[i].kind != 4) || q[i].masked || (frame && q[i].button == frame) || of[static_cast<std::size_t>(i)] >= 0 || (q[i].layer & 15) == 7) continue;
+        float b[4]; bounds(i, b);
+        const float w = b[2] - b[0], h = b[3] - b[1], cx = (b[0] + b[2]) * .5f, cy = (b[1] + b[3]) * .5f;
+        if (w < 5.f || w > (q[i].kind == 4 ? 36.f : 22.f) || h > 40.f ||   // (the digits grow to 1.6 as a shot is spent)
+            (q[i].kind == 2 && h < 16.f) || cy < 3.f || cy > 50.f) continue;
+        for (int s = 0; s < slots; s++) if (std::fabs(cx - slot[s].lo) < 6.f) {
+            of[static_cast<std::size_t>(i)] = static_cast<signed char>(s);
+            if (q[i].kind == 2) slot[s].count = cy;
+            break;
+        }
+    }
+    if (!slots) return 0;
+    float lo = 1e9f, hi = -1e9f;
+    for (int s = 0; s < slots; s++) lo = std::min(lo, slot[s].bx), hi = std::max(hi, slot[s].bx);
+    // (eased: a kind sliding off the column's end would pull the row along in jumps)
+    const double now = NowS(), dt = now - ammo_at.load(std::memory_order_relaxed);
+    const float t = dt > .3 ? 1.f : 1.f - std::exp(-static_cast<float>(dt) / .06f);
+    const float l = ammo_span[0].load(std::memory_order_relaxed), g = ammo_span[1].load(std::memory_order_relaxed);
+    ammo_span[0].store(l + (lo - l) * t, std::memory_order_relaxed); ammo_span[1].store(g + (hi - g) * t, std::memory_order_relaxed);
+    ammo_at.store(now, std::memory_order_relaxed);
+    static int told = -1;
+    if (told != slots) { told = slots; std::fprintf(stderr, "hud: the AUX ammo: %d kind%s shown\n", slots, slots == 1 ? "" : "s"); }
+    return slots;
+}
+// (the HUD's own touch screen up a moment ago: nothing else of it is asked for under the HUD on the ammo's account)
+extern "C" int ff_hud_ammo(void) {
+    return rf_single() && P::hud_place[3].load(std::memory_order_relaxed) != kHudHidden && NowS() - hud_seen.load(std::memory_order_relaxed) < .5 ? 1 : 0;
+}
+extern "C" int ff_hud_map(void) { return P::show_minimap.load(std::memory_order_relaxed) && P::hud_place[2].load(std::memory_order_relaxed) != kHudHidden ? 1 : 0; }
 // A mission's end (2026-12-12, the user's clip and marked screenshot metroid5.png). Its results: the top screen as the
 // game draws it, nothing of the touch screen's rows (anark_draw.cpp ff_anark_touch_state: not a menu), its MISSION COMPLETE
 // band cut to the box ("it should remain in the box"). Its MODs ("it should display the top screen mods on the left
@@ -3145,12 +3212,18 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
             radar = -1;
         }
         const bool all = hud_touch.load(std::memory_order_relaxed);
-        if (!all && (!P::show_minimap.load(std::memory_order_relaxed) || P::hud_place[2].load(std::memory_order_relaxed) == kHudHidden))
+        if (!all && !ff_hud_map())
             radar = -1;   // the HUD page's Area map off, or the map put among the hidden pieces
         if (radar >= 0 && kept && !all) MapArtUpdate(q[radar]);
-        if (pica_map_pass()) { if (all || radar < 0 || !kept) return 0; }      // under the HUD: the map alone
-        else if (!all && pica_map_done()) radar = -1;                          // there already
-        if (radar < 0 && !all) return 0;
+        // (the AUX ammo beside the map, in whichever pass comes first)
+        AmmoSlot slot[6];
+        thread_local std::vector<signed char> ammo;   // (each quad's slot, -1: not the ammo's)
+        const int slots = !all && hud_play && ff_hud_ammo() && !pica_ammo_done() ? AmmoSlots(q, n, slot, 6, ammo) : 0;
+        if (pica_map_pass()) {                                                 // under the HUD: the map and the ammo alone
+            if (all) return 0;
+            if (!kept) radar = -1;
+        } else if (!all && pica_map_done()) radar = -1;                        // there already
+        if (radar < 0 && !slots && !all) return 0;
         std::vector<uint32_t> buttons;
         for (int i = 0; i < n && all; i++) {
             float b[4]; bounds(i, b);
@@ -3193,8 +3266,23 @@ static int AnarkLayout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlay
                 const float p = pad / sx;
                 mv[radar].crop[0] = std::max(36.f, a[0] - p); mv[radar].crop[1] = std::max(88.f, a[1] - p);
                 mv[radar].crop[2] = std::min(212.f, a[2] + p); mv[radar].crop[3] = std::min(268.f, a[3] + p);
-            }
+            } else pl->cards = 0;
             pl->card_rgba[0] = 0.f; pl->card_rgba[1] = .015f; pl->card_rgba[2] = .035f; pl->card_rgba[3] = .7f;
+            if (slots && HudPieceRect(3, r)) {   // (in the view's 240 x 400, then back to the units placed as the map)
+                const float up = (r[2] + 1.f) * 120.f + kAmmoDown * kAmmoScale, first = ammo_span[0].load(std::memory_order_relaxed);
+                for (int i = 0; i < n; i++) {
+                    if (ammo[static_cast<std::size_t>(i)] < 0) continue;
+                    const AmmoSlot& s = slot[ammo[static_cast<std::size_t>(i)]];
+                    const float across = (r[0] + 1.f) * 200.f + (kAmmoRight + s.bx - first) * kAmmoScale / k;
+                    float mid = 0.f; for (int c = 0; c < 4; c++) mid += q[i].bx[c] * .25f;
+                    const bool count = std::fabs(mid - s.lo) < 6.f;   // (around its own middle)
+                    const float gx = count ? s.lo : s.bx, gy = count ? s.count : s.by;
+                    mv[i].keep = 1; mv[i].grow = kAmmoScale * (count ? kAmmoCount : s.fit) / sx; mv[i].grow_x = gx; mv[i].grow_y = gy;
+                    mv[i].dx = (up + (gx - s.bx) * kAmmoScale - pl->x0) / sx - gx; mv[i].dy = (across + (gy - s.by) * kAmmoScale / k - pl->y0) / sy - gy;
+                }
+                float* c = pl->card[pl->cards++];   // (backed as the map)
+                c[0] = (r[2] + 1.f) * 120.f - pad; c[1] = (r[0] + 1.f) * 200.f - pad / k; c[2] = (r[3] + 1.f) * 120.f + pad; c[3] = (r[1] + 1.f) * 200.f + pad / k;
+            }
             return 1;
         }
         pl->cards = 0; pl->card_rgba[3] = 0.f;
@@ -4295,6 +4383,12 @@ void PieceSize(int piece, float& across, float& down) {
         down = piece_native[piece][3].load(std::memory_order_relaxed) - piece_native[piece][2].load(std::memory_order_relaxed);
         return;
     }
+    if (piece == 3) {   // (the AUX ammo's row; none carried: no room taken)
+        if (NowS() - ammo_at.load(std::memory_order_relaxed) > .3) return;
+        const float row = ammo_span[1].load(std::memory_order_relaxed) - ammo_span[0].load(std::memory_order_relaxed);
+        across = (row + kAmmoLeft + kAmmoRight) * kAmmoScale / std::max(k, 1e-3f) / 200.f; down = (kAmmoUp + kAmmoDown) * kAmmoScale / 120.f;
+        return;
+    }
     if (!P::show_minimap.load(std::memory_order_relaxed)) return;
     const float sx = MapScale(), sy = sx / std::max(k, 1e-3f);
     float a[4]; MapArt(a);   // (its visible part)
@@ -4302,8 +4396,8 @@ void PieceSize(int piece, float& across, float& down) {
 }
 // where a piece goes: its rectangle (across a0..a1, down d0..d1)
 bool HudPieceRect(int piece, float r[4]) {
-    int place[3];
-    for (int i = 0; i < 3; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > kHudHidden) place[i] = i; }
+    int place[kHudPieces];
+    for (int i = 0; i < kHudPieces; i++) { place[i] = P::hud_place[i].load(std::memory_order_relaxed); if (place[i] < 0 || place[i] > kHudHidden) place[i] = kHudDefault[i]; }
     if (place[piece] == kHudHidden) return false;   // (not shown)
     const float k = camera_k.load(std::memory_order_relaxed);
     float edge = 1.f;
@@ -4312,7 +4406,7 @@ bool HudPieceRect(int piece, float r[4]) {
     const float top = P::show_cockpit.load(std::memory_order_relaxed) ? .80f : .95f, bottom = -.95f;
     const int at = place[piece];
     float cursor = at == 2 ? bottom : top;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < kHudPieces; i++) {
         if (place[i] != at) continue;
         float w, h; PieceSize(i, w, h);
         if (w <= 0.f || h <= 0.f) { if (i == piece) return false; continue; }

@@ -600,6 +600,8 @@ static int quads_alloc(void) {
 }
 int pica_map_pass(void) { return map_pass; }
 int pica_map_done(void) { return map_done; }
+static int ammo_done;   /* (the same pass drew the AUX ammo: ff_screen.cpp AmmoSlots) */
+int pica_ammo_done(void) { return ammo_done; }
 int ff_hud_log_open(void);   /* rf/ff_screen.cpp: the mission's log shows (the game draws no map meanwhile: its last picture stays) */
 static int map_usable(void) { return map_addr && (top_frames - map_frame <= 30 || ff_hud_log_open()) && pica_vk_map_valid(); }
 int pica_map_kept(uint32_t tex) { return map_usable() && pa_to_va((tex & 0x0fffffffu) << 3) == map_addr; }
@@ -635,14 +637,15 @@ static void map_hook(uint32_t fw, uint32_t fh) {
     if (copy_last && g_gx_screen_copies == copies_at_transfer) return;   /* (the post-processing still to come) */
     map_tried = 1;
     extern int ff_bb_match_up(void);   /* (rf/ff_screen.cpp: Blast Ball's match screen as the HUD, no radar: drawn here too) */
-    if ((!map_usable() && !ff_bb_match_up()) || !ff_hud_up() || !quads_alloc()) return;
+    extern int ff_hud_ammo(void), ff_hud_map(void);   /* (the HUD page shows the AUX ammo, the map) */
+    if ((!map_usable() && !ff_bb_match_up() && !ff_hud_ammo()) || !ff_hud_up() || !quads_alloc()) return;
     const int nq = ff_anark_touch_quads(map_q, MAP_MAXQ);
     if (nq <= 0) return;
     RfOverlayPlace pl; memset(&pl, 0, sizeof pl); memset(map_mv, 0, (size_t)nq * sizeof *map_mv);
     map_pass = 1;
     const int ok = ff_anark_layout(map_q, nq, map_mv, &pl);
     map_pass = 0;
-    if (ok) { overlay_quads(map_q, nq, map_mv, &pl); map_done = 1; }
+    if (ok) { overlay_quads(map_q, nq, map_mv, &pl); ammo_done = 1; map_done = map_usable() || ff_bb_match_up() || !ff_hud_map(); }   /* (a map with no picture kept yet: at the transfer) */
 }
 
 static RfOverlayMove *rec_moves; static int rec_moves_cap;
@@ -790,7 +793,7 @@ void pica_overlay_transfer(uint32_t in, uint32_t in_dim) {
         }
         /* the next frame: the map not drawn yet; the screen copied in this one or not; other targets noted afresh. The touch
            screen's draws are recorded for menus (option A) and, without a kept picture, for the radar's. */
-        map_tried = map_done = 0; n_off = 0;
+        map_tried = map_done = ammo_done = 0; n_off = 0;
         copy_last = g_gx_screen_copies != copies_at_transfer; copies_at_transfer = g_gx_screen_copies;
         if (!right_eye_transfer) top_frames++;
         rec_n = 0; rec_draws = 0; rec_on = ff_overlay_recording() && !(kept && ff_hud_up());

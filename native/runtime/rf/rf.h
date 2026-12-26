@@ -239,6 +239,7 @@ int ff_anark_layout(const RfAnarkQuad *quads, int n, RfOverlayMove *moves, RfOve
    this frame (no kept picture: the OpenGL renderer) */
 int pica_map_pass(void);
 int pica_map_done(void);
+int pica_ammo_done(void);   /* ...the AUX ammo with it */
 int pica_map_kept(uint32_t tex);
 int pica_map_box(float uv[4]);   /* the kept map picture's visible part (texture coordinates): 1, 2 none shows, 0 not known */
 int pica_overlay_targets_drawn(void);

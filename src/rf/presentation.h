@@ -86,9 +86,9 @@ inline std::atomic<bool> show_cockpit{true};
 inline std::atomic<bool> show_fps{false};
 /// recomp-force: the field of view in play, up and down in degrees (the game's 60 to 120; rf/ff_screen.cpp CameraUpdateHook)
 inline std::atomic<float> field_of_view{60.f};
-/// recomp-force: where the HUD's life bar, score and area map go in play (0 top left, 1 top right, 2 bottom left;
+/// recomp-force: where the HUD's life bar, score, area map and AUX ammo go in play (0 top left, 1 top right, 2 bottom left;
 /// rf/ff_screen.cpp HudPieceRect); pieces in one place stack from its edge in that order
-inline std::atomic<int> hud_place[3]{0, 1, 2};
+inline std::atomic<int> hud_place[4]{0, 1, 2, 1};
 
 /// recomp-force's sticks (the Controls tab's Sticks and Aiming; native/runtime/rf/ff_patches.cpp hands them to input.c
 /// and the game): each stick's dead zone (a share of full tilt), the right stick's aim speeds in degrees a second at full
