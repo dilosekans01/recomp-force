@@ -177,11 +177,11 @@ version, install the new APK over the old one: saves, settings and the game stay
 
 ### On Switch (homebrew)
 
-**Experimental:** on a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, the main menu, the
+**Experimental, and not in the releases yet:** it has to be built from the source (see [Build](#build)). On a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, the main menu, the
 loadout screen and the two missions measured ran at 60 FPS, Blast Ball at 55 to 58 and the debriefing at 55. It needs a
 Switch that already runs Atmosphère and the homebrew menu, and a game to start the menu from.
 
-1. Unzip `recomp-force-<version>-switch.zip` to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
+1. Unzip the `recomp-force-<version>-switch.zip` you built to the top of the SD card: it makes `switch/recomp-force/recomp-force.nro`.
 2. On a PC, with your game file chosen: Game tab, **Build for Switch** (a few minutes).
 3. Copy your game file to `switch/recomp-force/user` on the SD card, and the PC's `user/rf/recomp-switch` folder to
    `switch/recomp-force/user/rf`. (A `recomp-android` folder from an earlier version still works, but slower.)
