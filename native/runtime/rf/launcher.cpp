@@ -683,8 +683,20 @@ std::string CheckGame(const std::string& path) {
     if (fs::file_size(p, e) < (16u << 20)) return "This file is too small to be the game.";
     DumpFile* d = dump_open(path.c_str());   // a compressed one (.zcci) must be whole: its frames' table is at the end
     if (!d) return "This file cannot be read (a compressed game file that is damaged or incomplete?).";
+    // (which game, by its header: the native code and the port's patches are the USA release's)
+    unsigned char h[0x200];
+    std::string wrong;
+    const auto le = [&h](int at, int n) { std::uint64_t v = 0; while (n--) v = v << 8 | h[at + n]; return v; };
+    bool read = !dump_read(d, 0, h, sizeof h);
+    if (read && !std::memcmp(h + 0x100, "NCSD", 4)) read = !dump_read(d, le(0x120, 4) * 0x200, h, sizeof h);
+    if (read && !std::memcmp(h + 0x100, "NCCH", 4) && le(0x118, 8) != 0x000400000016E300ull) {
+        const char region = static_cast<char>(h[0x159]);   // (its product code, CTR-P-xxxE: E USA, P Europe, J Japan)
+        wrong = std::memcmp(h + 0x150, "CTR-P-BCA", 9) ? "This is another 3DS game: Recomp Force takes Metroid Prime: Federation Force (USA)."
+              : std::string{"This is the "} + (region == 'P' ? "European" : region == 'J' ? "Japanese" : "wrong") +
+                " release of the game: Recomp Force takes the USA one so far (in English, French and Spanish).";
+    }
     dump_close(d);
-    return {};
+    return wrong;
 }
 
 // A compressed game file (.zcci, .zcxi: Azahar's Z3DS) for the recompiler, which reads the image itself and has no
