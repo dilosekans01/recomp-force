@@ -209,6 +209,7 @@ void rf_state_quick_save(void) {
     services_state_save(&s); section(&j->body, "SERV", &s);
     gsp_state_save(&s); section(&j->body, "GSP ", &s);
     pica_state_save(&s); section(&j->body, "PICA", &s);
+    pica_gs_state_save(&s); section(&j->body, "GEOM", &s);
     dsp_state_save(&s); section(&j->body, "DSP ", &s);
     fs_state_save(&s); section(&j->body, "FS  ", &s);
     { extern void ir_state_save(SBuf *b); ir_state_save(&s); section(&j->body, "IR  ", &s); }   /* (ir.c: its handles, before the objects) */
@@ -289,6 +290,7 @@ void rf_state_quick_load(void) {
     }
     gsp_state_load(&gsp);
     pica_state_load(&pica);
+    { SRd geom; pica_gs_state_load(find_section(data, n, "GEOM", &geom) ? NULL : &geom); }   /* (2026-12-26; older states have none) */
     pica_vk_state_reset();
     dsp_state_load(&dsp);
     fs_state_load(&fs);
