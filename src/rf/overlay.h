@@ -121,17 +121,19 @@ struct PlayerSettings {
     void Publish() const;
 };
 
-/// The languages the North American Federation Force has text for (its dump: En, Fr, Es), by 3DS system language (cfg
-/// block 0x000A0002). `european`: the language needs the console's region to be Europe (cfg reports it then:
-/// native/runtime/services.c); none of these does.
+/// The languages Federation Force has text for, by 3DS system language (cfg block 0x000A0002): the USA and the European
+/// release have the same files, all five in both. `european`: the language needs the console's region to be Europe (cfg
+/// reports it then: native/runtime/services.c), as the European release always has it.
 struct Language {
     const char* name;
     int value;
     bool european;
 };
-inline constexpr std::array<Language, 3> Languages{{
+inline constexpr std::array<Language, 5> Languages{{
     {"English", 1, false},
     {"Fran\xC3\xA7" "ais", 2, false},
+    {"Deutsch", 3, true},
+    {"Italiano", 4, true},
     {"Espa\xC3\xB1" "ol", 5, false},
 }};
 

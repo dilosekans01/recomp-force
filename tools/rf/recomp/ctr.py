@@ -54,12 +54,13 @@ def read_game(path):
         ncch = f.read(MEDIA_UNIT)
         if ncch[0x100:0x104] != b'NCCH':
             raise ValueError('no NCCH partition')
-        if not ncch[0x188 + 7] & 0x4:
-            raise ValueError('the dump is encrypted')
         exheader = f.read(0x800)
         exefs_offset = struct.unpack_from('<I', ncch, 0x1A0)[0] * MEDIA_UNIT
         f.seek(ncch_offset + exefs_offset)
         exefs_header = f.read(0x200)
+        # (some decrypted dumps are still marked encrypted: their ExeFS names its .code in the clear)
+        if not ncch[0x188 + 7] & 0x4 and exefs_header[:8] != b'.code\0\0\0':
+            raise ValueError('the dump is encrypted')
         code = None
         for i in range(10):
             name, offset, size = struct.unpack_from('<8sII', exefs_header, i * 16)

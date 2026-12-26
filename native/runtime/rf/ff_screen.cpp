@@ -1358,7 +1358,8 @@ extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, R
             uint32_t ready = 0;   // (READY: its text's symbol)
             for (int i = 0; i < n; i++) if (q[i].kind == 4 && q[i].key == 0xD9EF7F8Bu && q[i].button) { ready = q[i].button; break; }
             auto port_word = [&](int i) { return q[i].key == RF_ANARK_KEY_LOADOUT_MODS || q[i].key == RF_ANARK_KEY_LOADOUT_MSGS || q[i].key == RF_ANARK_KEY_LOADOUT_READY; };
-            auto gauge = [&](int i, const float b[4]) { return q[i].masked ? q[i].mask[3] <= 19.f : b[1] >= -2.f && b[3] <= 19.f; };
+            // (READY's own word is no part of the gauge: Europe's Spanish "A punto" reaches into its strip, and its "o" stayed)
+            auto gauge = [&](int i, const float b[4]) { return ready && q[i].button == ready ? false : q[i].masked ? q[i].mask[3] <= 19.f : b[1] >= -2.f && b[3] <= 19.f; };
             auto edge = [&](const float b[4]) { const float cx = (b[0] + b[2]) * .5f; return cx < 36.f || cx > 222.f; };
             // (the symbols with a piece at the bottom or top and none between: the bars, the lights, MOD, chat)
             struct Gone { uint32_t button; float b[4]; bool mid; };

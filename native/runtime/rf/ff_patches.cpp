@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 #include <SDL.h>
 #include "rf.h"
@@ -282,7 +283,7 @@ void AimSpeeds() {
 // "(R)ʤ" (the right one: "Use ʤ(R) to aim the reticle", "(R)ʤ Free Aim") and "ʤ(L)" / "(L)ʤ" (the left: "(L)ʤ Move"),
 // ʤ being the Circle Pad's icon. Those become one icon each: א (the C-Stick's, which nothing else uses on an old 3DS)
 // for the right stick, ʤ for the left; ff_glyphs.cpp draws them as the sticks (L and R rings). "ʤ(L/R)" (left or right)
-// stays. In the game's strings in memory (UTF-16, loaded with the language's text): the heap scanned a slice a frame,
+// stays. The other languages have their own letters or words for the sides (kSides). In the game's strings in memory (UTF-16, loaded with the language's text): the heap scanned a slice a frame,
 // again and again (2 MB a frame: the 64 MB heap every ~half minute), each string shortened in place.
 constexpr std::uint16_t kPad = 0x02A4, kCStick = 0x05D0;
 constexpr u32 kHeapLo = 0x14000000u, kHeapHi = 0x18000000u;
@@ -309,11 +310,23 @@ void Wrap() {   // the whole heap seen: from its start again (and what changed t
     scan_at = kHeapLo;
 }
 // Whole strings said differently (2026-11-24, the briefing of the user's save still said the aim uses motion controls,
-// CONFIG A, by default): a string starting with `match` is written over with `text` (never longer than it was).
-struct Reword { const char* match; const char* text; };   // (\x01: the right stick's icon, a mouse's with the keyboard)
+// CONFIG A, by default): a string whose first kHead characters have this hash is written over with `text` (never longer
+// than it was). One for each language (the French and Spanish of both regions begin alike).
+constexpr u32 kHead = 33;
+struct Reword { u32 hash; const char16_t* text; };   // (\u05D0: the right stick's icon, a mouse's with the keyboard)
 const Reword kRewords[] = {
-    {"{tp:0.03}The aiming system uses trig",
-     "{tp:0.03}Aim with \x01: Config B{p}{clr:FF9F00}Free Aim{/clr}. You can change the controls{p}in the {clr:FF9F00}Controls{/clr} menu.{/tp}"},
+    {0x7110A375u, u"{tp:0.03}Aim with \u05D0: Config B{p}{clr:FF9F00}Free Aim{/clr}. You can change the controls{p}in the {clr:FF9F00}Controls{/clr} menu.{/tp}"},
+    {0x39139889u, u"{tp:0.03}Visez avec \u05D0 : Config B, {clr:FF9F00}vis\u00E9e{p}libre{/clr}. Vous pouvez changer les commandes{p}dans le menu des {clr:FF9F00}commandes{/clr}.{/tp}"},
+    {0x8A880331u, u"{tp:0.03}Gezielt wird mit \u05D0: Schema B{p}{clr:FF9F00}Zielkorrektur{/clr}. Sie k\u00F6nnen die Steuerung{p}im Men\u00FC {clr:FF9F00}Steuerung{/clr} \u00E4ndern.{/tp}"},
+    {0x6F7882AFu, u"{tp:0.03}Mira con \u05D0: Config. B{p}{clr:FF9F00}Mira libera{/clr}. Puoi cambiare i comandi{p}dal menu {clr:FF9F00}Comandi{/clr}.{/tp}"},
+    {0xED1D57C3u, u"{tp:0.03}Apunta con \u05D0 ({clr:FF9F00}mirilla{/clr}).{p}Puedes cambiar los controles{p}en el men\u00FA de {clr:FF9F00}controles{/clr}.{/tp}"},
+};
+// How the game's texts say which Circle Pad, after its icon (a space between or not): right and left in each language
+struct Side { const char16_t* word; bool right; };
+const Side kSides[] = {
+    {u"(R)", true}, {u"(L)", false},                          // English, German
+    {u"(D)", true}, {u"(G)", false}, {u"(S)", false}, {u"(I)", false},   // French, Italian, Spanish: D right, G, S, I left
+    {u"dcho.", true}, {u"izdo.", false}, {u"(derecho)", true}, {u"(izquierdo)", false},   // the European Spanish
 };
 // The game's memory from *at on: *at moved up to its start (kHeapHi: none left); its end returned. To the page: past the
 // end of an allocation there is nothing on the Switch, and the check of every 64 KB alone crashed there (2026-12-22).
@@ -329,27 +342,40 @@ u32 HeapFrom(u32* at) {
     }
     return std::min(end, kHeapHi);
 }
-bool RewordAt(u32 a) {
+bool RewordAt(u32 a, u32 stop) {
+    if (a + 2 * kHead > stop) return false;
+    const u32 hash = ff_text_hash(a, kHead);
     for (const Reword& r : kRewords) {
-        u32 i = 0;
-        for (; r.match[i] && rd16(a + 2 * i) == static_cast<unsigned char>(r.match[i]); i++) {}
-        if (r.match[i]) continue;
+        if (r.hash != hash) continue;
         u32 old = 0;
         while (old < 1024 && Heap(a + 2 * old) && rd16(a + 2 * old)) old++;
-        const u32 n = static_cast<u32>(std::strlen(r.text));
+        const u32 n = static_cast<u32>(std::char_traits<char16_t>::length(r.text));
         if (n > old) continue;
-        for (u32 k = 0; k < n; k++) wr16(a + 2 * k, r.text[k] == '\x01' ? kCStick : static_cast<unsigned char>(r.text[k]));
+        for (u32 k = 0; k < n; k++) wr16(a + 2 * k, static_cast<std::uint16_t>(r.text[k]));
         for (u32 k = n; k <= old; k++) wr16(a + 2 * k, 0);
         return true;
     }
     return false;
 }
+// at a, the Circle Pad's icon: the words after it that say which one (kSides), and it as that stick's icon
+bool SideAt(u32 a, u32 stop) {
+    const u32 space = a + 4 <= stop && rd16(a + 2) == ' ' ? 1 : 0;
+    for (const Side& s : kSides) {
+        u32 n = 0;
+        for (u32 p = a + 2 + 2 * space; s.word[n] && p + 2 <= stop && rd16(p) == s.word[n]; p += 2) n++;
+        if (s.word[n]) continue;
+        wr16(a, s.right ? kCStick : kPad);
+        Shorten(a, space + n);
+        return true;
+    }
+    return false;
+}
 void Sticks() {
-    u32 end = HeapFrom(&scan_at);
+    const u32 stop = HeapFrom(&scan_at);   // (where the memory given to the game ends: a string may go on past the slice)
     if (scan_at >= kHeapHi) { Wrap(); return; }
-    end = std::min(end, scan_at + kSlice);
+    const u32 end = std::min(stop, scan_at + kSlice);
     const auto c = [](u32 a) { return static_cast<std::uint16_t>(rd16(a)); };
-    for (u32 a = scan_at; a + 8 <= end; a += 2) {
+    for (u32 a = scan_at; a < end && a + 8 <= stop; a += 2) {
 #ifdef __aarch64__
         // (eight characters at a time while none of them starts one of these)
         while (!(a & 15) && a + 16 <= end) {
@@ -358,13 +384,13 @@ void Sticks() {
             if (vmaxvq_u16(hit)) break;
             a += 16;
         }
-        if (a + 8 > end) break;
+        if (a >= end || a + 8 > stop) break;
 #endif
-        if (c(a) == kPad && c(a + 2) == '(' && (c(a + 4) == 'R' || c(a + 4) == 'L') && c(a + 6) == ')') {   // ʤ(R) ʤ(L)
-            wr16(a, c(a + 4) == 'R' ? kCStick : kPad); Shorten(a, 3); patched++;
+        if (c(a) == kPad && SideAt(a, stop)) {   // ʤ(R) ʤ(L)
+            patched++;
         } else if (c(a) == '(' && (c(a + 2) == 'R' || c(a + 2) == 'L') && c(a + 4) == ')' && c(a + 6) == kPad) {   // (R)ʤ (L)ʤ
             wr16(a, c(a + 2) == 'R' ? kCStick : kPad); Shorten(a, 3); patched++;
-        } else if (c(a) == '{' && c(a + 2) == 't' && RewordAt(a)) {
+        } else if (c(a) == '{' && c(a + 2) == 't' && RewordAt(a, stop)) {
             patched++;
         }
     }

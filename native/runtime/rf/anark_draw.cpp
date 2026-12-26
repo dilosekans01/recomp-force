@@ -378,6 +378,25 @@ void TextWith(const Element& e, const std::uint16_t* chars, int nc, bool nowrap,
     }
 }
 
+// The port's own words in the game's language, the game's own where it has them (Europe's Spanish says some otherwise).
+// The icons (\u02A3 X, \u0279 L, \u0287 R, \u0460 ZR) are the game's characters for its buttons; #: the button's name
+struct PortWords { const char16_t *mods, *messages, *ready, *stats, *teams; };
+const PortWords& Words() {
+    static constexpr PortWords
+        en{u"MODs \u02A3", u"Messages \u0279", u"READY \u0287", u"Hold \u0460 for stats", u"Hold # for teams"},
+        fr{u"MOD \u02A3", u"Messages \u0279", u"PR\u00CAT \u0287", u"Maintenez \u0460 : stats", u"Maintenez # : \u00E9quipes"},
+        de{u"MODs \u02A3", u"Nachrichten \u0279", u"BEREIT \u0287", u"\u0460 halten: Statistik", u"# halten: Teams"},
+        it{u"MOD \u02A3", u"Messaggi \u0279", u"OK \u0287", u"Tieni premuto \u0460: statistiche", u"Tieni premuto #: squadre"},
+        es{u"MODs \u02A3", u"Mensajes \u0279", u"LISTO \u0287", u"Mantener \u0460: estad\u00EDsticas", u"Mantener #: equipos"},
+        es_europe{u"Mejoras \u02A3", u"Mensajes \u0279", u"A PUNTO \u0287", u"Mantener \u0460: estad\u00EDsticas", u"Mantener #: equipos"};
+    switch (rf_settings_language()) {
+    case 2: return fr;
+    case 3: return de;
+    case 4: return it;
+    case 5: return rf_settings_region() == 2 ? es_europe : es;
+    default: return en;
+    }
+}
 // One line of the port's own words where a text element is (its place and size: ff_screen.cpp moves them), in its font
 // or another's (font_id), white as the game's descriptions, under the key a layout knows them by
 void PortLine(const Element& e, u32 font_id, const char16_t* s, u32 key, std::vector<RfAnarkQuad>& out, const float* rgb = nullptr) {
@@ -393,6 +412,11 @@ void PortLine(const Element& e, u32 font_id, const char16_t* s, u32 key, std::ve
 
 }  // namespace
 
+extern "C" uint32_t ff_text_hash(uint32_t text, uint32_t n) {
+    std::uint32_t h = 2166136261u;
+    for (u32 i = 0; i < n; i++) { const std::uint32_t c = rd16(text + 2u * i); h = (h ^ (c & 0xFF)) * 16777619u; h = (h ^ (c >> 8)) * 16777619u; }
+    return h;
+}
 extern "C" int ff_anark_skip_hint(uint32_t key) { return SkipHint(key) ? 1 : 0; }
 // PWR_FF_ANARK_SLOTS=1 (ff_screen.cpp's log, once a second): every movie slot, its flags and render context, and the
 // texts it shows (finding the top screen's own text boxes)
@@ -930,18 +954,20 @@ extern "C" int ff_anark_touch_quads(RfAnarkQuad* out, int max) {
         // in its table's font, the device's word for the button (ff_screen.cpp places it, or leaves it out)
         if (teams_seen && quads.size() + 64 < static_cast<std::size_t>(max)) {
             const int dev = rf_glyph_device();   // (1 the keyboard, 2 an Xbox pad)
-            PortLine(teams_of, 0, dev == 1 ? u"Hold J for teams" : dev == 2 ? u"Hold LS for teams" : u"Hold L3 for teams", RF_ANARK_KEY_TEAMS_HINT, quads);
+            std::u16string line = Words().teams;
+            line.replace(line.find(u'#'), 1, dev == 1 ? u"J" : dev == 2 ? u"LS" : u"L3");
+            PortLine(teams_of, 0, line.c_str(), RF_ANARK_KEY_TEAMS_HINT, quads);
         }
         // with a skip hint (2026-12-03, the mission's debrief): the port's "Hold [ZR] for stats" in the hint's font and
         // color, its icon the game's own ZR (drawn as the device's button bound to it, ff_glyphs.cpp), and a copy of the
         // hint's bar (the images of the symbol holding it); ff_screen.cpp keeps them only where it wants them
         if (hint && quads.size() + 64 < static_cast<std::size_t>(max)) {
-            static const char16_t kHold[] = u"Hold \u0460 for stats";
+            const char16_t* const hold = Words().stats;
             const std::size_t bar_from = quads.size();   // (the bar first: under the text)
             for (std::size_t i = movie_from; i < bar_from && hint->button; i++)
                 if (quads[i].kind == 2 && quads[i].button == hint->button) { RfAnarkQuad c = quads[i]; c.key = RF_ANARK_KEY_HOLD_BAR; c.button = 0; quads.push_back(c); }
             const std::size_t text_from = quads.size();
-            TextWith(*hint, reinterpret_cast<const std::uint16_t*>(kHold), static_cast<int>(sizeof kHold / 2 - 1), true, quads);
+            TextWith(*hint, reinterpret_cast<const std::uint16_t*>(hold), static_cast<int>(std::char_traits<char16_t>::length(hold)), true, quads);
             for (std::size_t i = text_from; i < quads.size(); i++) { quads[i].key = RF_ANARK_KEY_HOLD_TEXT; quads[i].button = 0; }
         }
     }
@@ -949,12 +975,12 @@ extern "C" int ff_anark_touch_quads(RfAnarkQuad* out, int max) {
     // bottom left. you can keep it as text ... so no icons or anything. Text you create that does that functionality"):
     // each with its pad button after it, as the lobby's hints (X and L: the game leaves both unused there)
     if (mods_label && have_place && quads.size() + 64 < static_cast<std::size_t>(max)) {
-        PortLine(place_of, hint_font, u"MODs \u02A3", RF_ANARK_KEY_LOADOUT_MODS, quads);
-        PortLine(place_of, hint_font, u"Messages \u0279", RF_ANARK_KEY_LOADOUT_MSGS, quads);
+        PortLine(place_of, hint_font, Words().mods, RF_ANARK_KEY_LOADOUT_MODS, quads);
+        PortLine(place_of, hint_font, Words().messages, RF_ANARK_KEY_LOADOUT_MSGS, quads);
         // (and READY as words, 2026-12-10, the user: "Make a text version of READY and have it flash": green as the
         // game's, R after it, while the game shows its button)
         static const float kGreen[3] = {.35f, 1.f, .35f};
-        if (ready_shown) PortLine(place_of, hint_font, u"READY \u0287", RF_ANARK_KEY_LOADOUT_READY, quads, kGreen);
+        if (ready_shown) PortLine(place_of, hint_font, Words().ready, RF_ANARK_KEY_LOADOUT_READY, quads, kGreen);
     }
     {   // PWR_FF_TEX_TGA=1 (a test): each texture of the touch screen's pieces once, as user/tex-debug/<address>.tga
         static const bool on = std::getenv("PWR_FF_TEX_TGA") != nullptr;
@@ -1054,28 +1080,42 @@ extern "C" int ff_anark_flat_text(uint32_t inst, float size, float width, RfAnar
 }
 // Online described as the port's (2026-12-15: Blast Ball's Online opens Local Play, and the campaign's opens Local Play's
 // co-op, where the port's online play is; ff_screen.cpp): the game's sentences about Nintendo Network written over in the
-// game's memory where its texts are kept, so the game draws the port's as its own; each the same length as the game's,
-// and only the English as it is (the French and Spanish are left).
-struct OnlineText { const char* game; const char* port; u32 n; };
-static constexpr char kBlastGame[] = "Connect to Nintendo Network{p}and play online with others.";
-static constexpr char kBlastPort[] = "Play Blast Ball with friends{p}over the internet, by code.";
-static constexpr char kCampGame[] = "Go online via Nintendo Network,{p}and fight alongside Marines from{p}around the world.";
-static constexpr char kCampPort[] = "Team up on missions online!{p}Create a squad, or join one{p}with a friend's room code.";
-static_assert(sizeof kBlastGame == sizeof kBlastPort && sizeof kCampGame == sizeof kCampPort, "the same lengths");
-static constexpr OnlineText kOnlineTexts[2] = {{kBlastGame, kBlastPort, sizeof kBlastGame - 1}, {kCampGame, kCampPort, sizeof kCampGame - 1}};
-static bool HasText(u32 p, const char* t, u32 n) {
-    for (u32 i = 0; i < n; i++) if (rd16(p + 2u * i) != static_cast<unsigned char>(t[i])) return false;
-    return rd16(p + 2u * n) == 0;
+// game's memory where its texts are kept, so the game draws the port's as its own; none longer than the game's. The
+// game's are known by their length and hash, in each language (French and Spanish: the USA's and Europe's).
+struct OnlineText { int campaign; char16_t first; u32 n, hash; const char16_t* port; };
+static constexpr char16_t kBlastFr[] = u"Jouez \u00E0 Blast Ball entre{p}amis sur internet, par code.";
+static constexpr char16_t kBlastEs[] = u"Juega a Blast Ball con amigos{p}por internet, con un c\u00F3digo.";
+static constexpr char16_t kCampFr[] = u"Faites \u00E9quipe en ligne ! Cr\u00E9ez{p}un groupe ou rejoignez un ami{p}avec son code.";
+static constexpr char16_t kCampEs[] = u"\u00A1Forma equipo en l\u00EDnea! Crea un{p}grupo o \u00FAnete al de un amigo{p}con su c\u00F3digo.";
+static constexpr OnlineText kOnlineTexts[] = {
+    {0, u'C', 58, 0x20E0AE4Eu, u"Play Blast Ball with friends{p}over the internet, by code."},
+    {0, u'C', 91, 0xE06A628Du, kBlastFr},
+    {0, u'S', 82, 0xA6C89D58u, u"Spiele Blast Ball mit Freunden{p}\u00FCber das Internet, per Code."},
+    {0, u'C', 47, 0xD06998A0u, u"Gioca a Blast Ball{p}online, con un codice."},
+    {0, u'C', 74, 0x58DF5882u, kBlastEs}, {0, u'C', 79, 0x48A810F3u, kBlastEs},
+    {1, u'G', 86, 0x38226EA3u, u"Team up on missions online!{p}Create a squad, or join one{p}with a friend's room code."},
+    {1, u'{', 107, 0x878FC42Bu, kCampFr}, {1, u'C', 89, 0x042BC955u, kCampFr},
+    {1, u'S', 96, 0x162A43D8u, u"Bestreite Missionen online!{p}Erstelle ein Team oder tritt{p}per Raumcode einem bei."},
+    {1, u'A', 84, 0x9CFA2F44u, u"Affronta le missioni online!{p}Crea una squadra o entra in{p}quella di un amico."},
+    {1, u'C', 79, 0x29C5A0C9u, kCampEs}, {1, u'{', 120, 0xD22A9456u, kCampEs},
+};
+static constexpr u32 Length(const char16_t* t) { u32 n = 0; while (t[n]) n++; return n; }
+static constexpr bool NoneLonger() { for (const OnlineText& t : kOnlineTexts) if (Length(t.port) > t.n) return false; return true; }
+static_assert(NoneLonger(), "the port's sentence must fit where the game's is");
+static bool HasText(u32 p, const char16_t* t) {
+    u32 i = 0;
+    for (; t[i]; i++) if (rd16(p + 2u * i) != t[i]) return false;
+    return rd16(p + 2u * i) == 0;
 }
 // 1: written over, 2: the port's already, 0: neither
 static int OnlineSentence(u32 p, const OnlineText& t) {
     if (!Heap(p) || !Heap(p + 2u * t.n)) return 0;
-    if (HasText(p, t.port, t.n)) return 2;
-    if (!HasText(p, t.game, t.n)) return 0;
-    for (u32 i = 0; i < t.n; i++) { const std::uint16_t c = static_cast<unsigned char>(t.port[i]); std::memcpy(g_mem + p + 2u * i, &c, 2); }
+    if (HasText(p, t.port)) return 2;
+    if (rd16(p) != t.first || rd16(p + 2u * t.n) || ff_text_hash(p, t.n) != t.hash) return 0;
+    const u32 n = Length(t.port);
+    for (u32 i = 0; i < t.n; i++) { const std::uint16_t c = i < n ? static_cast<std::uint16_t>(t.port[i]) : 0; std::memcpy(g_mem + p + 2u * i, &c, 2); }
     static bool told[2];
-    const int w = &t == &kOnlineTexts[1];
-    if (!told[w]) { told[w] = true; std::fprintf(stderr, "anark: %s Online described as the port's online play\n", w ? "the campaign's" : "Blast Ball's"); }
+    if (!told[t.campaign]) { told[t.campaign] = true; std::fprintf(stderr, "anark: %s Online described as the port's online play\n", t.campaign ? "the campaign's" : "Blast Ball's"); }
     return 1;
 }
 // (before Online is chosen: the game lays a sentence out when it is first shown, from its text then, and the first time
@@ -1084,10 +1124,11 @@ static int OnlineSentence(u32 p, const OnlineText& t) {
 // state's load)
 static void OnlineSentenceNear(u32 text) {
     static u32 found[2] = {};
+    static const OnlineText* as[2] = {};
     static std::vector<u32> pages;
     bool all = true;
     for (int k = 0; k < 2; k++) {
-        if (found[k] && !OnlineSentence(found[k], kOnlineTexts[k])) { found[k] = 0; pages.clear(); }   // (another game's memory: looked for again)
+        if (found[k] && !OnlineSentence(found[k], *as[k])) { found[k] = 0; pages.clear(); }   // (another game's memory: looked for again)
         all = all && found[k];
     }
     if (all || !Heap(text)) return;
@@ -1098,8 +1139,8 @@ static void OnlineSentenceNear(u32 text) {
         if (!Heap(at) || !Heap(at + 0xFFEu)) continue;
         for (u32 a = at; a < at + 0x1000u; a += 2) {
             const unsigned c = rd16(a);
-            for (int k = 0; k < 2; k++)
-                if (!found[k] && c == static_cast<unsigned char>(kOnlineTexts[k].game[0]) && OnlineSentence(a, kOnlineTexts[k])) found[k] = a;
+            for (const OnlineText& t : kOnlineTexts)
+                if (!found[t.campaign] && (c == t.first || c == t.port[0]) && OnlineSentence(a, t)) { found[t.campaign] = a; as[t.campaign] = &t; }
         }
     }
 }
