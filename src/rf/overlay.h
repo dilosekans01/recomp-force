@@ -311,6 +311,7 @@ struct LauncherSnapshot {
     std::string version;     ///< "recomp-force 0.1.0"
     std::string game;        ///< The dump's path, empty when none was chosen
     std::string game_note;   ///< What is wrong with it, or empty
+    bool game_japanese{};    ///< The Japanese release: it has no other language
     Code code = Code::Missing;
     std::string code_note;   ///< When it was built, the build's step, or what failed
     float progress = -1.f;   ///< The build's progress, 0..1, or -1 when unknown

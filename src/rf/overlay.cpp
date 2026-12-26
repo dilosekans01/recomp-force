@@ -2105,12 +2105,20 @@ void Overlay::DrawMenu(float scale, bool appearing) {
                     std::find_if(Languages.begin(), Languages.end(),
                                  [&](const Language& entry) { return entry.value == p.language; }) -
                     Languages.begin());
-                if (ImGui::Combo("##language", &language, names.data(), static_cast<int>(names.size())) &&
-                    language < static_cast<int>(Languages.size())) {
-                    p.language = Languages[language].value;
-                    player_changed = true;
+                if (l.game_japanese) {   // (its files hold no other; the choice is kept for another release)
+                    int only = 0;
+                    ImGui::BeginDisabled();
+                    ImGui::Combo("##language", &only, "Japanese\0");
+                    ImGui::EndDisabled();
+                    Note("The game's text. The Japanese release has only Japanese.");
+                } else {
+                    if (ImGui::Combo("##language", &language, names.data(), static_cast<int>(names.size())) &&
+                        language < static_cast<int>(Languages.size())) {
+                        p.language = Languages[language].value;
+                        player_changed = true;
+                    }
+                    Note("The game's text.");
                 }
-                Note("The game's text.");
             }
             row("Volume");
             emulator_changed |= ImGui::SliderInt("##volume", &e.volume, 0, 100, "%d%%");
@@ -2852,7 +2860,7 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
     Label("Game file", label_width);
     const float browse = l.can_browse ? ImGui::CalcTextSize("Browse...").x + style.FramePadding.x * 2.f : 0.f;
     ImGui::SetNextItemWidth(l.can_browse ? -(browse + style.ItemSpacing.x) : -FLT_MIN);
-    ImGui::InputTextWithHint("##game", "Federation Force (USA or Europe), a decrypted .3ds, .cci, .cxi or .zcci", game_input.data(),
+    ImGui::InputTextWithHint("##game", "Federation Force (USA, Europe or Japan), a decrypted .3ds, .cci, .cxi or .zcci", game_input.data(),
                              game_input.size()); ChooseToType();
     if (ImGui::IsItemDeactivatedAfterEdit()) {
         Act(OverlayAction::Kind::LauncherGame, 0, game_input.data());
@@ -3322,7 +3330,7 @@ void Overlay::DrawReport(const LauncherSnapshot& l, float label_width, const std
     note_under("Or add them on the issue's page once it is sent.");
 
     Section("BEFORE YOU SEND IT");
-    OnOff("I'm playing my own decrypted dump of the USA or European release##reportdump", &report_own_dump);
+    OnOff("I'm playing my own decrypted dump of the USA, European or Japanese release##reportdump", &report_own_dump);
     OnOff("The log above is from the play session where the problem happened, not from a later start of the game "
           "(I checked its date and time)##reportlogok",
           &report_log_checked);

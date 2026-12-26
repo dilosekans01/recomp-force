@@ -140,8 +140,8 @@ static int load_dump(const char *path) {
     g_program_id = le64(h + 0x118);
     g_samus_returns = g_program_id == 0x00040000001BB200ull;
     input_game_defaults(g_samus_returns);
-    if (g_program_id != RF_PROGRAM_USA && g_program_id != RF_PROGRAM_EUR)
-        fprintf(stderr, "native: warning: program %016llx is not Metroid Prime: Federation Force (USA or Europe)\n", (unsigned long long)g_program_id);
+    if (g_program_id != RF_PROGRAM_USA && g_program_id != RF_PROGRAM_EUR && g_program_id != RF_PROGRAM_JPN)
+        fprintf(stderr, "native: warning: program %016llx is not Metroid Prime: Federation Force (USA, Europe or Japan)\n", (unsigned long long)g_program_id);
     uint8_t ex[0x800];
     if (read_at(f, ncch + 0x200, ex, sizeof ex)) goto bad;
     rf_mods_exheader(ex, sizeof ex);   /* a game mod's exheader.bin (segment sizes, services) */

@@ -15,7 +15,7 @@
 
 > [!NOTE]
 > **No game files are included.** You need your own decrypted dump of *Metroid Prime: Federation Force* for the
-> Nintendo 3DS, the USA or the European release. Nothing from the game is in this repository or in the release
+> Nintendo 3DS: the USA, European or Japanese release. Nothing from the game is in this repository or in the release
 > downloads: the game's code is recompiled on your computer from your dump the first time you set it up.
 
 *Metroid Prime: Federation Force* (Nintendo 3DS, 2016) as a native, single-screen game for Windows, macOS (Apple
@@ -69,10 +69,11 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 
 **You need**
 
-- A decrypted dump of *Metroid Prime: Federation Force*, the USA release (title ID `000400000016E300`) or the European one
-  (`0004000000175200`): `.3ds`, `.cci` or `.cxi`, or one compressed by Azahar (`.zcci`, `.zcxi`). Encrypted dumps are
-  refused. Recomp Force never asks for keys. Both releases play in English, French, German, Italian or Spanish: choose
-  the language in the launcher's Game tab. The Japanese release doesn't work yet.
+- A decrypted dump of *Metroid Prime: Federation Force*: the USA release (title ID `000400000016E300`), the European one
+  (`0004000000175200`) or the Japanese one (`000400000016CE00`), as `.3ds`, `.cci` or `.cxi`, or compressed by Azahar
+  (`.zcci`, `.zcxi`). Encrypted dumps are refused. Recomp Force never asks for keys. The USA and European releases play in
+  English, French, German, Italian or Spanish: choose the language in the launcher's Game tab. The Japanese release plays
+  in Japanese, the only language it has.
 - A graphics card with Vulkan 1.3. On a Mac: Apple Silicon (M1 or newer) and macOS 13 or newer.
 - About 1 GB of free space, and an internet connection for the first build (it downloads its build tools, about
   105 MB).

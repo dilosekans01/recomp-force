@@ -4,7 +4,7 @@ The launcher runs this (Game tab, "Recompiled code"): any build of the port, the
 included, can then run Samus Returns' code natively instead of on the JIT, while the package
 itself holds no code from the game. The steps, like Woohoo! Flight School's pipeline:
 
-  1. check    the dump: a decrypted Federation Force (USA or Europe) whose game code has the SHA-256 the
+  1. check    the dump: a decrypted Federation Force (USA, Europe or Japan) whose game code has the SHA-256 the
               recompiler's tables were made for (patchable.txt, extra_entries.txt, the port's
               patches); anything else is refused
   2. extract  the decompressed ExeFS .code and the ExHeader (ctr.py)
@@ -66,7 +66,7 @@ A64 = RUNTIME / 'a64'  # <emmintrin.h>/<xmmintrin.h> for AArch64 (rf_sse_a64.h)
 sys.path.insert(0, str(HERE))
 
 # Metroid Prime: Federation Force, the USA and the European release: the same code, so one library runs both
-PROGRAM_IDS = ('000400000016E300', '0004000000175200')
+PROGRAM_IDS = ('000400000016E300', '0004000000175200', '000400000016CE00')
 # Its decompressed ExeFS .code.
 CODE_SHA256 = 'b20b3fbe9a012d1a6ea453693efb64ff645c62d215a909cc5d52d7416917c6b1'
 STEPS = 5
@@ -290,7 +290,7 @@ def check_dump(dump):
     except (OSError, struct.error) as error:
         raise BuildError('The dump could not be read (%s).' % error)
     if layout['program_id'] not in PROGRAM_IDS:
-        raise BuildError('This is not Metroid Prime: Federation Force (USA or Europe): program %s.' % layout['program_id'])
+        raise BuildError('This is not Metroid Prime: Federation Force (USA, Europe or Japan): program %s.' % layout['program_id'])
     digest = hashlib.sha256(code).hexdigest()
     if digest != CODE_SHA256:
         raise BuildError('This dump\'s game code is not the version the recompiler supports '
