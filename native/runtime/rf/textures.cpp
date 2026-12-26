@@ -22,6 +22,8 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <chrono>
+#include <new>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -272,9 +274,11 @@ bool sync_find = false;                    // PWR_TEXPACK_SYNC=1: legacy hashes 
 std::list<u64> kept;                       // uploaded images still in memory, oldest first
 std::size_t kept_bytes = 0;
 #ifdef __SWITCH__
-constexpr std::size_t KeptBudget = 32u << 20;   // (its memory is short, and its packs are read again in a few ms)
+const std::size_t KeptBudget = 32u << 20;   // (its memory is short, and its packs are read again in a few ms)
 #else
-constexpr std::size_t KeptBudget = 512u << 20;
+extern "C" double host_ram_gb(void);   // main.c
+// (a computer with 8 GB keeps less: issue #6, one that ran out of memory after an hour with a 4x pack)
+const std::size_t KeptBudget = host_ram_gb() > 0. && host_ram_gb() < 12. ? 128u << 20 : 512u << 20;
 #endif
 std::vector<std::thread> workers;
 std::atomic<unsigned> loaded{0}, failed{0}, shrunk{0};
@@ -450,6 +454,13 @@ void Trace(u32 w, u32 h, int fmt, u64 hash, u64 key) {
     std::fputc('\n', stderr);
 }
 
+// The renderers' textures (pica_vk.c, pica_gl.c): each keeps what it uploaded, by its place in the game's memory, and until
+// 2026-12-26 kept all of it for good, a pack's too: with a 4x pack some 6 MB more for each texture met, 1.6 GB at the start
+// and 6.1 GB after an hour, until Windows had no memory left (issue #6). Past a limit those not drawn for a while go, the
+// longest unused first; drawn again, they load as the first time.
+double Seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+std::atomic<double> short_until{0.};   // (the computer is out of memory, or nearly: until then)
+
 void Worker() {
     // below the game's threads: a PNG decode is never in a hurry (the game's own texture shows meanwhile)
     k_background_thread();
@@ -501,11 +512,23 @@ void Worker() {
         guard.unlock();
         Image decoded;
         const bool packed = bc7 != bc7_files.end();
-        const bool ok = packed ? ReadBc7(bc7->second, !take_bc7, detail_halvings, decoded) : DecodePng(path, decoded);
-        if (ok && !packed && detail_halvings) {
-            u32 min_w, min_h;
-            OriginalSize(path, min_w, min_h);
-            if (Shrink(decoded, min_w, min_h, detail_halvings)) shrunk++;
+        bool ok = false;
+        try {
+            ok = packed ? ReadBc7(bc7->second, !take_bc7, detail_halvings, decoded) : DecodePng(path, decoded);
+            if (ok && !packed && detail_halvings) {
+                u32 min_w, min_h;
+                OriginalSize(path, min_w, min_h);
+                if (Shrink(decoded, min_w, min_h, detail_halvings)) shrunk++;
+            }
+        } catch (const std::bad_alloc&) {   // no memory left for it (issue #6: this ended the game): asked for again later
+            ok = false;
+            decoded = Image{};
+            guard.lock();
+            image.state = State::Idle;
+            short_until = Seconds() + 10.;
+            static int told = 0;
+            if (told++ < 4) std::fprintf(stderr, "rf: no memory for a texture of the pack: the game's own shows, textures not in use are let go\n");
+            continue;
         }
         void* staged = ok && stage ? stage_make(decoded.rgba.data(), decoded.w, decoded.h) : nullptr;
         guard.lock();
@@ -807,6 +830,25 @@ extern "C" void rf_texture_done(uint64_t key) {
         kept.pop_front();
     }
 }
+
+// how long (ms) a texture must not have been drawn to be let go now, 0 for none of them; held: what the renderer has, limit:
+// what it may (bytes). Asked a few times a second.
+extern "C" int host_memory_short(void);   // main.c
+extern "C" int rf_textures_idle_ms(uint64_t held, uint64_t limit) {
+    static double looked = 0.;
+    const double now = Seconds();
+    if (now - looked > 2.) {
+        looked = now;
+        if (::host_memory_short()) {
+            static int told = 0;
+            if (short_until.load() < now && told++ < 20) std::fprintf(stderr, "rf: the computer is short of memory: textures not in use are let go (%llu MB held)\n", static_cast<unsigned long long>(held >> 20));
+            short_until = now + 10.;
+        }
+    }
+    if (now < short_until.load() && held > (uint64_t{256} << 20)) return 1500;
+    return held <= limit ? 0 : held > limit + limit / 2 ? 2000 : 10000;
+}
+extern "C" { unsigned g_tex_held, g_tex_held_mb, g_tex_limit_mb, g_tex_let_go; }   // (for the log)
 
 extern "C" void rf_textures_stats(unsigned* textures, unsigned* loaded_out, unsigned* failed_out) {
     *textures = static_cast<unsigned>(files.size());

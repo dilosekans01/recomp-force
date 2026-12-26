@@ -24,8 +24,10 @@
 // The Android app (native/android): the user folder is the app's on the shared storage (Android/data/<app>/files/user),
 // which a PC reaches over USB. Nothing is built there: the PC's launcher builds the Android native code (Build for
 // Android: build_module.py --target android-arm64, into user/rf/recomp-android/), which the player copies into the
-// same folder of the app's, with the game file (found in the user folder). Play starts the app again as the game
-// (android.c); there are no file dialogs, folders to open, updates or direct start there. On an Adreno GPU it has a GPU
+// same folder of the app's, with the game file (found in the user folder). Both can be chosen with
+// the system's pickers, which copy them there (the file picks section). Play starts the app again as the game
+// (android.c); there are no folders to open or direct start there, and a newer
+// release is only offered: its APK is installed from its page. On an Adreno GPU it has a GPU
 // driver for the game (the GPU driver section below).
 #include <algorithm>
 #include <atomic>
@@ -615,6 +617,13 @@ struct State {
     bool gpu_driver_bad = false;          // the note is a failure
     bool installed = false;               // RfActivity finished an install (or the picker was closed): installed_id, _note
     std::string installed_id, installed_note;
+    // the game file or the native code chosen with the system's picker (the file picks section below)
+    int pick = 0;                         // being copied in: 1 the game file, 2 the native code, 0 none
+    float pick_progress = -1.f;
+    std::string pick_note[2];             // what came of the last one, of each
+    bool pick_bad[2] = {};
+    int picked = 0;                       // RfActivity is done with it (1, 2): picked_path, or picked_note why not
+    std::string picked_path, picked_note;
     bool game_ended_opening = false;      // the last start was the game's and ended while opening the graphics (Setup)
     // the user folder's place (the user folder's place section below)
     std::string place_sd;                 // the SD card's folder for the app, empty when there is none
@@ -683,8 +692,20 @@ std::string CheckGame(const std::string& path) {
     if (fs::file_size(p, e) < (16u << 20)) return "This file is too small to be the game.";
     DumpFile* d = dump_open(path.c_str());   // a compressed one (.zcci) must be whole: its frames' table is at the end
     if (!d) return "This file cannot be read (a compressed game file that is damaged or incomplete?).";
+    // (which game, by its header: the native code and the port's patches are the USA release's)
+    unsigned char h[0x200];
+    std::string wrong;
+    const auto le = [&h](int at, int n) { std::uint64_t v = 0; while (n--) v = v << 8 | h[at + n]; return v; };
+    bool read = !dump_read(d, 0, h, sizeof h);
+    if (read && !std::memcmp(h + 0x100, "NCSD", 4)) read = !dump_read(d, le(0x120, 4) * 0x200, h, sizeof h);
+    if (read && !std::memcmp(h + 0x100, "NCCH", 4) && le(0x118, 8) != 0x000400000016E300ull) {
+        const char region = static_cast<char>(h[0x159]);   // (its product code, CTR-P-xxxE: E USA, P Europe, J Japan)
+        wrong = std::memcmp(h + 0x150, "CTR-P-BCA", 9) ? "This is another 3DS game: Recomp Force takes Metroid Prime: Federation Force (USA)."
+              : std::string{"This is the "} + (region == 'P' ? "European" : region == 'J' ? "Japanese" : "wrong") +
+                " release of the game: Recomp Force takes the USA one so far (in English, French and Spanish).";
+    }
     dump_close(d);
-    return {};
+    return wrong;
 }
 
 // A compressed game file (.zcci, .zcxi: Azahar's Z3DS) for the recompiler, which reads the image itself and has no
@@ -1058,6 +1079,62 @@ void MovePlace() {
 }
 #endif
 
+#ifdef __ANDROID__
+void SetGame(const std::string& path);
+// ---- file picks ----
+// the game file and the recomp-android folder a PC made, chosen with the system's pickers wherever they are on the
+// phone; RfActivity copies them in (FilePicks.java), as many phones' file managers don't show Android/data, where
+// they had to be put by hand. The game file comes as <name>.part, named once it is known to be the game.
+void PickFiles(int which) {
+    {
+        std::scoped_lock lock{S.lock};
+        if (S.pick || S.picked || S.playing || S.place == Snapshot::Place::Moving) return;
+        S.pick_note[which - 1].clear();
+        S.dirty = true;
+    }
+    const std::string into = Utf8(which == 2 ? S.user / "rf" / CodeFolder : S.user);
+    rf_android_pick_files(which + 1, into.c_str());
+}
+void ApplyPicked() {   // (on the launcher's thread)
+    int which;
+    std::string path, note;
+    {
+        std::scoped_lock lock{S.lock};
+        if (!(which = S.picked)) return;
+        S.picked = S.pick = 0;
+        S.pick_progress = -1.f;
+        path = S.picked_path;
+        note = S.picked_note;
+        S.dirty = true;
+        if (path.empty() && note.empty()) return;   // (closed without a choice)
+    }
+    bool bad = path.empty();
+    if (!bad && which == 1) {
+        const fs::path part = FromUtf8(path), file = part.parent_path() / part.stem();   // (<name>.part)
+        const std::string name = Utf8(file.filename()), problem = CheckGame(path);
+        std::error_code e;
+        if (!problem.empty()) {
+            fs::remove(part, e);
+            note = name + ": " + problem;
+            bad = true;
+        } else {
+            fs::rename(part, file, e);
+            note = e ? "Could not name the copy " + name + ": " + e.message() + "." : name + " is copied into the user folder.";
+            bad = static_cast<bool>(e);
+        }
+        if (!bad) SetGame(Utf8(file));
+    } else if (!bad) {
+        CheckCode();
+        note = "The native code is copied into the user folder.";
+    }
+    std::fprintf(stderr, "launcher: %s chosen: %s\n", which == 1 ? "a game file" : "the native code's folder", note.c_str());
+    std::scoped_lock lock{S.lock};
+    S.pick_note[which - 1] = note;
+    S.pick_bad[which - 1] = bad;
+    S.dirty = true;
+}
+#endif
+
 void SetGame(const std::string& path) {
     const std::string p = Trim(path);
     WriteText(S.user / "rf" / "game-path.txt", p + "\n");
@@ -1340,7 +1417,9 @@ void CancelBuild() {
 bool CanBrowse() {
 #if defined(_WIN32) || defined(__APPLE__)
     return true;
-#elif defined(__ANDROID__) || defined(__SWITCH__)
+#elif defined(__ANDROID__)
+    return true;   // the system's picker (PickFiles); a game file put in the user folder is found there too (FindGame)
+#elif defined(__SWITCH__)
     return false;   // the game file is found in the user folder (FindGame)
 #else
     return std::system("command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1") == 0;
@@ -1969,6 +2048,8 @@ const char* PackageSuffix() {
     return "-windows-x64.zip";
 #elif defined(__APPLE__)
     return "-macos-arm64.zip";
+#elif defined(__ANDROID__)
+    return "-android-arm64.apk";
 #elif defined(__aarch64__)
     return "-aarch64.AppImage";
 #else
@@ -1996,17 +2077,26 @@ void CheckForUpdate() {
     std::string url = "https://api.github.com/repos/" RF_UPDATE_REPO "/releases?per_page=20";
     if (const char* u = std::getenv("RF_UPDATE_URL"); u && *u) url = u;
     if (url == "off") return;
-    const std::string curl = SystemTool("curl");
-    if (curl.empty()) return;
     std::error_code e;
     fs::create_directories(UpdateFolder(), e);
     const fs::path list = UpdateFolder() / "releases.json";
     fs::remove(list, e);
+#ifdef __ANDROID__   // no curl there: the app's own request
+    const int status = rf_android_http("GET", url.c_str(), "Accept: application/vnd.github+json\nUser-Agent: recomp-force/" RF_NATIVE_VERSION "\n",
+                                       "", Utf8(list).c_str());
+    if (status < 200 || status >= 300) {
+        UpdateLog("no release list from " + url + " (" + std::to_string(status) + ")");
+        return;
+    }
+#else
+    const std::string curl = SystemTool("curl");
+    if (curl.empty()) return;
     if (!UpdateTool({curl, "-sSfL", "--max-time", "20", "--connect-timeout", "10", "-H", "Accept: application/vnd.github+json",
                      "-o", Utf8(list), url})) {
         UpdateLog("no release list from " + url);
         return;
     }
+#endif
     const std::string text = ReadText(list);
     JsonReader reader{text};
     const Json releases = reader.Value();
@@ -2048,7 +2138,11 @@ void CheckForUpdate() {
     S.update_size = static_cast<std::uint64_t>(best_asset->Num("size"));
     S.update_installable = installable;
     S.update_note = installable ? "A " + Megabytes(S.update_size) + " download. Your saves, settings, mods and the native code stay."
+#ifdef __ANDROID__
+                                : std::string("Download the APK from its page and install it over this app. Your saves, settings and the game stay.");
+#else
                                 : std::string("Download it from its page.");
+#endif
     S.dirty = true;
 }
 
@@ -3035,7 +3129,10 @@ void Publish() {
         s.place_note = S.place_note;
         s.place_bad = S.place_bad;
         s.place_progress = S.place_progress;
-        if (S.place == Snapshot::Place::Moving) s.can_play = false;
+        s.pick = S.pick;
+        s.pick_progress = S.pick_progress;
+        for (int i = 0; i < 2; i++) { s.pick_note[i] = S.pick_note[i]; s.pick_bad[i] = S.pick_bad[i]; }
+        if (S.place == Snapshot::Place::Moving || S.pick) s.can_play = false;
 #else
         s.build_elsewhere = true;
         s.elsewhere_note = S.elsewhere_note;
@@ -3182,6 +3279,10 @@ extern "C" void rf_launcher_action(int kind, const char* text) {
     case Kind::LauncherBuildAndroid: StartBuild(Target::Android); break;
     case Kind::LauncherBuildSwitch: StartBuild(Target::Switch); break;
     case Kind::LauncherCancel: CancelBuild(); break;
+#ifdef __ANDROID__
+    case Kind::LauncherBrowse: PickFiles(1); break;
+    case Kind::LauncherBrowseCode: PickFiles(2); break;
+#else
     case Kind::LauncherBrowse: {
         std::string current;
         {
@@ -3192,6 +3293,7 @@ extern "C" void rf_launcher_action(int kind, const char* text) {
         if (!chosen.empty()) SetGame(chosen);
         break;
     }
+#endif
     case Kind::LauncherGame: SetGame(text ? text : ""); break;
     case Kind::LauncherFolder: OpenFolder(S.user); break;
     case Kind::LauncherImportSaves: ChooseSaves(); break;
@@ -3304,6 +3406,31 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_gminustwo_recompforce_RfActivit
     S.installed_id = i;
     S.installed_note = n;
 }
+// RfActivity, on its copying thread (FilePicks.java): how far the copy of what the picker chose is (what: 2 the game file,
+// 3 the native code), then where it is, or why not. The launcher's thread applies it (ApplyPicked).
+extern "C" JNIEXPORT void JNICALL Java_io_github_gminustwo_recompforce_RfActivity_filesProgress(JNIEnv*, jclass, jint what,
+                                                                                            jlong done, jlong total) {
+    std::scoped_lock lock{S.lock};
+    S.pick = what - 1;
+    S.pick_progress = total > 0 ? static_cast<float>(static_cast<double>(done) / static_cast<double>(total)) : -1.f;
+    S.dirty = true;
+}
+extern "C" JNIEXPORT void JNICALL Java_io_github_gminustwo_recompforce_RfActivity_filesPicked(JNIEnv* env, jclass, jint what,
+                                                                                          jstring path, jstring note) {
+    const auto text = [env](jstring s) {
+        std::string out;
+        if (const char* c = s ? env->GetStringUTFChars(s, nullptr) : nullptr) {
+            out = c;
+            env->ReleaseStringUTFChars(s, c);
+        }
+        return out;
+    };
+    const std::string p = text(path), n = text(note);
+    std::scoped_lock lock{S.lock};
+    S.picked = what - 1;
+    S.picked_path = p;
+    S.picked_note = n;
+}
 #endif
 
 namespace {
@@ -3322,6 +3449,12 @@ void Setup() {
         if (!fs::exists(S.settings, none)) WriteText(S.settings, "[General]\nframe_rate=60\n[native]\nresolution=2\nfilter=linear\n");
     }
 #else   // (the Switch's session log has the launcher's lines too: the game runs in this same program, main.c)
+#ifdef __ANDROID__
+    {   // the first start: the Steam Deck's 3x (720p) in place of a PC's 4x
+        std::error_code none;
+        if (!fs::exists(S.settings, none)) WriteText(S.settings, "[General]\nframe_rate=60\n[native]\nresolution=3\n");
+    }
+#endif
     {   // the launcher's own log (a program without a console has no stderr)
         const fs::path log = S.user / "launcher.log";
 #ifdef __ANDROID__
@@ -3379,7 +3512,7 @@ void ReadGame() {
     S.game = game;
     S.game_note = CheckGame(S.game);
 #ifdef __ANDROID__
-    if (S.game.empty()) S.game_note = "Copy your game file (a decrypted .3ds, .cci, .cxi or .zcci) into the user folder below.";
+    if (S.game.empty()) S.game_note = "Choose your game file with Browse...: a decrypted .3ds, .cci, .cxi or .zcci.";
 #elif defined(__SWITCH__)
     if (S.game.empty()) S.game_note = "Copy your game file, a decrypted .3ds, .cci, .cxi or .zcci, to the SD card's switch/recomp-force/user folder, then start Recomp Force again.";
 #endif
@@ -3430,6 +3563,7 @@ int Launcher() {
 #elif !defined(__ANDROID__)
     S.update_checker = std::thread([] { CleanUpdate(); CheckForUpdate(); });   // a newer release (the updates section)
 #else
+    S.update_checker = std::thread(CheckForUpdate);   // a newer APK, offered
     auto code_checked = std::chrono::steady_clock::now();   // (the native code's last look, below)
 #endif
     for (;;) {
@@ -3469,6 +3603,7 @@ int Launcher() {
             CheckCode();
         }
         ApplyInstalled();   // a GPU driver RfActivity unpacked
+        ApplyPicked();      // the game file or the native code it copied in
 #endif
         Publish();
         if (!video_frame()) break;   // the window was closed

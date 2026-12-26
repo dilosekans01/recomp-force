@@ -40,6 +40,8 @@ void gsp_state_save(SBuf *b);
 void gsp_state_load(SRd *r);
 void pica_state_save(SBuf *b);       /* pica_sw.c: registers, shader program, uniforms, lookup tables */
 void pica_state_load(SRd *r);
+void pica_gs_state_save(SBuf *b);    /* the geometry shader's program and uniforms */
+void pica_gs_state_load(SRd *r);     /* NULL: an older state, without them (this session's stay) */
 void pica_vk_state_reset(void);      /* pica_vk.c: every render target and copy re-made from guest memory */
 void dsp_pause(int on);
 void dsp_state_save(SBuf *b);

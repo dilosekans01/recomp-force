@@ -31,7 +31,8 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 
 - **One screen.** The 3DS's two screens become one view: the touch screen's menus are rebuilt on the main screen from
   the game's own drawing, piece by piece (mission select, lobby, loadout, MODs, Blast Ball), and the HUD - health,
-  score, the radar map - sits at the view's edges. The HUD tab moves and sizes each piece
+  score, the radar map, your AUX ammo and how much of it is left - sits at the view's edges. The HUD tab puts each piece
+  in a corner or takes it off, and sizes the map
 - **Widescreen and ultrawide** (16:9, 21:9, 32:9): the game draws and culls the wider view itself; the field of view
   can be widened, with the Mech's arm and cockpit keeping their size; **Fill 16:10 screens** for the Steam Deck
 - **Internal resolution** from 1x (240p) to 10x (2400p; 9x is 4K), or matched to the window; AMD FSR 1 upscaling,
@@ -68,7 +69,8 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 
 **You need**
 
-- A decrypted dump of *Metroid Prime: Federation Force*, the USA release (title ID `000400000016E300`): `.3ds`, `.cci`
+- A decrypted dump of *Metroid Prime: Federation Force*, the USA release (title ID `000400000016E300`; it has English,
+  French and Spanish. The European and Japanese releases don't work yet): `.3ds`, `.cci`
   or `.cxi`, or one compressed by Azahar (`.zcci`, `.zcxi`). Encrypted dumps are refused. Recomp Force never asks for
   keys.
 - A graphics card with Vulkan 1.3. On a Mac: Apple Silicon (M1 or newer) and macOS 13 or newer.
@@ -156,6 +158,22 @@ Keyboard and mouse (change them in the menu's Controls tab):
 On a controller the game plays as on a New 3DS, the right stick aiming. In menus on Xbox and PlayStation controllers,
 A / Cross accepts and B / Circle goes back; the **Nintendo menu layout** option keeps the game's own.
 
+### On Android
+
+**Experimental:** it has been run in Android's emulator only, not on a phone yet. The app is
+`recomp-force-<version>-android-arm64.apk`. It needs Android 10 or newer on a 64-bit phone or handheld with Vulkan 1.1 or
+newer (1.3 is the best tested), and a **controller** (a handheld's own is fine): it has no touch controls. It can't build
+the native code itself, so the PC version builds it:
+
+1. On the PC, with your game file chosen: Game tab, **Build for Android** (a few minutes).
+2. Copy your game file and the PC's `user/rf/recomp-android` folder to the device, into its Download folder for example.
+3. Install the APK (allow your browser or file manager to install apps when Android asks) and start it.
+4. On its Game tab, **Browse...** takes the game file and **Choose recomp-android...** the folder (open it, then **Use this
+   folder**). The app copies both into its own folder. Then **Play**.
+
+The first minutes stutter while its shaders compile; they are kept. Android's Back button opens the settings. For a new
+version, install the new APK over the old one: saves, settings and the game stay. Uninstalling the app deletes them.
+
 ### On Switch (homebrew)
 
 **Experimental:** on a first-model Switch, in the hand, at 2x resolution and with the 60 FPS setting, the main menu, the
@@ -195,6 +213,7 @@ Everything goes in the user folder (**Open the user folder** on the Game tab):
 - macOS: `~/Library/Application Support/recomp-force/user`, or a `user/` folder beside `recomp-force.app` if you
   make one
 - Switch: `switch/recomp-force/user` on the SD card
+- Android: `Android/data/io.github.gminustwo.recompforce/files/user` (over USB from a PC)
 
 It holds your saves (`native-save/recomp-force`; up to 0.0.3 they were in `native-save` itself, which the other 3DS ports
 use too when they are in the same folder: they are copied on the first start, and the old copy stays), settings, the logs, the native code and its build tools, and texture packs
@@ -225,6 +244,7 @@ What to have at hand:
   - macOS: `~/Library/Application Support/recomp-force/user/logs`, or `user/logs` beside `recomp-force.app` if you
     made a `user` folder there
   - Switch: `switch/recomp-force/user/logs` on the SD card
+  - Android: `Android/data/io.github.gminustwo.recompforce/files/user/logs` (over USB from a PC)
 
   It lists your settings, your PC, the frame rate every 30 seconds, the screens and missions, online play, and what
   the game was doing in a freeze or a crash. Your home folder is written as `%USERPROFILE%` or `~`, so you can attach
@@ -264,6 +284,16 @@ cmake -S native -B build-switch -G Ninja -DCMAKE_TOOLCHAIN_FILE=$DEVKITPRO/cmake
 cmake --build build-switch
 python tools/package/switch.py build-switch   # -> dist/recomp-force-<version>-switch.zip
 ```
+
+The Android app needs the Android SDK with NDK 27.3.13750724, JDK 17 or newer, and the sources of SDL 2, zstd and libpng:
+
+```sh
+cd native/android
+./gradlew assembleRelease -Prf.sdl2=<SDL 2 source> -Prf.zstd=<zstd source> -Prf.png=<libpng source>
+```
+
+It is signed with the debug key; `RF_ANDROID_KEYSTORE`, `RF_ANDROID_KEYSTORE_PASS` and `RF_ANDROID_KEY_ALIAS` sign it with
+your own.
 
 `tools/package/` makes each release package in `dist/`: `windows.py` (the Windows zip, built with MSYS2 UCRT64),
 `appimage.sh` (the Linux AppImage) and `macos.sh` (the macOS app, on a Mac). The launcher's updater reads the GitHub

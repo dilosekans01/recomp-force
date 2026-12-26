@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.view.WindowManager;
 
 import java.io.File;
@@ -17,7 +18,8 @@ import org.libsdl.app.SDLActivity;
  */
 public class RfActivity extends SDLActivity {
     static final String EXTRA_ARGS = "io.github.gminustwo.recompforce.ARGS";
-    static final int PICK_GPU_DRIVER = 1;
+    static final int PICK_GPU_DRIVER = 1, PICK_GAME = 2, PICK_CODE = 3;
+    private static String pickInto;   // the folder the launcher wants the choice copied into (pickFiles)
 
     @Override
     protected String[] getLibraries() {
@@ -56,8 +58,60 @@ public class RfActivity extends SDLActivity {
         });
     }
 
+    /**
+     * From the launcher (launcher.cpp, its Browse... and Choose the recomp-android folder...): the system's picker for the
+     * game file ({@link #PICK_GAME}) or for the folder of the native code a PC built ({@link #PICK_CODE}), then copied
+     * into {@code into} ({@link FilePicks}).
+     */
+    public void pickFiles(int what, String into) {
+        runOnUiThread(() -> {
+            pickInto = into;
+            final Intent intent;
+            if (what == PICK_CODE) {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            } else {
+                intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("*/*");   // (Android knows no type for .3ds, .cci and the like)
+            }
+            // opened on Download, where a PC's copy is easiest to put (else on Recent, which shows no such files)
+            intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:Download"));
+            try {
+                startActivityForResult(intent, what);
+            } catch (ActivityNotFoundException e) {
+                filesPicked(what, "", "This device has no file picker: copy the files in over USB, into the user folder below.");
+            }
+        });
+    }
+
+    private void picked(int what, Uri uri) {
+        final String into = pickInto;
+        if (uri == null || into == null) {   // closed without a choice (or Android ended the app meanwhile)
+            filesPicked(what, "", "");
+            return;
+        }
+        new Thread(() -> {
+            final FilePicks.Progress progress = (done, total) -> filesProgress(what, done, total);
+            progress.at(0, 0);
+            final String[] done = what == PICK_CODE ? FilePicks.copyCode(getContentResolver(), uri, new File(into), progress)
+                                                    : FilePicks.copyGame(getContentResolver(), uri, new File(into), progress);
+            filesPicked(what, done[0], done[1]);
+        }, "rf-files").start();
+    }
+
+    /** The launcher's (launcher.cpp): the copy's bytes so far, of how many (0: not known). */
+    static native void filesProgress(int what, long done, long total);
+
+    /** The launcher's: where the copy is, else "" and why ("": nothing chosen). */
+    static native void filesPicked(int what, String path, String note);
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_GAME || request == PICK_CODE) {
+            picked(request, result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (request != PICK_GPU_DRIVER) {
             super.onActivityResult(request, result, data);
             return;

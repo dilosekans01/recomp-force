@@ -801,6 +801,7 @@ extern "C" void rf_overlay_frame(void) {
         case Kind::LauncherBuildSwitch:
         case Kind::LauncherCancel:
         case Kind::LauncherBrowse:
+        case Kind::LauncherBrowseCode:
         case Kind::LauncherGame:
         case Kind::LauncherFolder:
         case Kind::LauncherUpdate:

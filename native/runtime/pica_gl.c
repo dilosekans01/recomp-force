@@ -455,8 +455,8 @@ static void surf_free(Surf *s) {
 }
 /* the texture cache (below) */
 typedef struct { uint32_t addr, w, h; int fmt, levels; GLuint tex; uint64_t hash; uint32_t hgen, checked_list;
-                 uint64_t rep_key; GLuint rep; int rep_extra, find_pending, glyph_sheet; unsigned glyph_ver, dump_gen; } Tex;   /* rep: a texture pack's */
-static Tex *texs; static int ntex, cap_tex;
+                 uint64_t rep_key; GLuint rep; int rep_extra, find_pending, glyph_sheet; unsigned glyph_ver, dump_gen; uint32_t bytes, rep_bytes, used_ms; } Tex;   /* rep: a texture pack's */
+static Tex *texs; static int ntex, cap_tex;   /* (one with no width: a free place) */
 static void wb_complete(Surf *s);
 static Surf *surf_get(uint32_t addr, uint32_t w, uint32_t h, int fmt, int depth) {
     for (int i = 0; i < nsurf; i++) {
@@ -1124,7 +1124,7 @@ static void tex_replace(Tex *t) {
     }
     rf_texture_done(t->rep_key);
     if (bc7) rep_ms += rep_now() - began;
-    t->rep_extra = extra;
+    t->rep_extra = extra; t->rep_bytes = (bc7 && !t->glyph_sheet ? bc7_size(rw, rh) : rw * rh * 4) / 3 * 4;
     g_vk_tex_uploads++;
 }
 
@@ -1155,6 +1155,45 @@ static GLuint rt_view(const Surf *s, uint32_t addr, uint32_t w, uint32_t h) {   
     return rtv[k].tex;
 }
 
+/* pica_vk.c tex_trim: past a limit, the textures not drawn for a while go (a sixth of the computer's memory; what the
+   driver takes for them is worked out from their sizes) */
+static uint32_t tex_ms;
+static int tex_older(const void *a, const void *b) { const uint32_t x = texs[*(const int *)a].used_ms, y = texs[*(const int *)b].used_ms; return x < y ? -1 : x > y; }
+static void tex_trim(void) {
+    extern int rf_textures_idle_ms(uint64_t held, uint64_t limit); extern unsigned g_tex_held, g_tex_held_mb, g_tex_limit_mb, g_tex_let_go;
+    extern double host_ram_gb(void);
+    static uint32_t last; static int *old, cap; static uint64_t limit;
+    struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+    tex_ms = (uint32_t)((uint64_t)ts.tv_sec * 1000 + (uint64_t)ts.tv_nsec / 1000000);
+    if (tex_ms - last < 250) return;
+    last = tex_ms;
+    if (!limit) {
+#ifdef __SWITCH__
+        double mb = 768;
+#else
+        double mb = host_ram_gb() * 1024. / 6; if (mb < 640) mb = 640; if (mb > 3072) mb = 3072;
+#endif
+        const char *e = getenv("PWR_VK_TEX_LIMIT"); if (e && atoi(e) > 0) mb = atoi(e);
+        limit = (uint64_t)mb << 20;
+    }
+    uint64_t held = 0; unsigned count = 0;
+    for (int i = 0; i < ntex; i++) if (texs[i].w) { held += (uint64_t)texs[i].bytes + (texs[i].rep ? texs[i].rep_bytes : 0); count++; }
+    const uint32_t idle = (uint32_t)rf_textures_idle_ms(held, limit);
+    if (idle) {
+        if (cap < ntex) { int *p = realloc(old, (size_t)cap_tex * sizeof *p); if (!p) return; old = p; cap = cap_tex; }
+        int n = 0;
+        for (int i = 0; i < ntex; i++) if (texs[i].w && tex_ms - texs[i].used_ms >= idle) old[n++] = i;
+        qsort(old, (size_t)n, sizeof *old, tex_older);
+        const uint64_t to = held > limit ? limit - limit / 8 : 256u << 20;
+        for (int i = 0; i < n && i < 128 && held > to; i++) {
+            Tex *t = &texs[old[i]];
+            held -= (uint64_t)t->bytes + (t->rep ? t->rep_bytes : 0); count--; g_tex_let_go++;
+            tex_delete(&t->tex); tex_delete(&t->rep);
+            memset(t, 0, sizeof *t);
+        }
+    }
+    g_tex_held = count; g_tex_held_mb = (unsigned)(held >> 20); g_tex_limit_mb = (unsigned)(limit >> 20);
+}
 static GLuint alias_tex(uint32_t addr, uint32_t w, uint32_t h, int fmt, int levels);
 /* the texture for a unit's registers; 0 with *flush set when a target drawn in this command list overlaps it without being
    it (its pixels must reach guest memory first: the caller reads back and tries again) */
@@ -1193,10 +1232,14 @@ static GLuint tex_get(int unit, int *flush) {
     for (int i = 0; i < ntex; i++) if (texs[i].addr == addr && texs[i].w == w && texs[i].h == h && texs[i].fmt == fmt && texs[i].levels == levels) { t = &texs[i]; break; }
     int need = 0;
     if (!t) {
-        if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
-        t = &texs[ntex++]; memset(t, 0, sizeof *t);
+        for (int i = 0; i < ntex && !t; i++) if (!texs[i].w) t = &texs[i];   /* (one let go) */
+        if (!t) {
+            if (ntex == cap_tex) { cap_tex = cap_tex ? cap_tex * 2 : 256; texs = realloc(texs, (size_t)cap_tex * sizeof *texs); }
+            t = &texs[ntex++];
+        }
+        memset(t, 0, sizeof *t);
         t->addr = addr; t->w = w; t->h = h; t->fmt = fmt; t->levels = levels;
-        t->tex = tex_new(w, h, 0, levels);
+        t->tex = tex_new(w, h, 0, levels); t->bytes = w * h * 4 / 3 * (levels > 1 ? 4 : 3);
         t->hash = hash_at(addr, size, &t->hgen); t->checked_list = list_no; need = 1;
     } else if (t->checked_list != list_no) {
         t->checked_list = list_no;
@@ -1214,6 +1257,7 @@ static GLuint tex_get(int unit, int *flush) {
     if (g_rf_dump_gen && (need || t->dump_gen != g_rf_dump_gen)) {   /* "Dump game textures": offered once (rf/textures.cpp) */
         t->dump_gen = g_rf_dump_gen; rf_texture_dump(g_mem + addr, w, h, fmt, t->hash);
     }
+    t->used_ms = tex_ms;
     if (t->rep_key && !t->rep) tex_replace(t);
     if (t->rep) { tex_lod_extra[unit] = t->rep_extra; tex_packed[unit] = 1; return t->rep; }
     return t->tex;
@@ -2069,6 +2113,7 @@ static void pica_gl_flush_(void) {
     GPU_MARK("-");
     if (issued) glFlush();   /* (another context may wait for these fences) */
     batch_no++; list_no++; batch_open = 0; cur_c = cur_d = NULL;
+    tex_trim();
     g_vk_batches++;
 }
 

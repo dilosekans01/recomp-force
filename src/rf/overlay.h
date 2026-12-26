@@ -46,7 +46,7 @@ struct PlayerSettings {
     bool hud_within_16_9 = false; ///< Ultrawide: the HUD at the corners of the view's middle 16:9
     bool show_cockpit = true;     ///< recomp-force: the Mech's cockpit frame around the view in play
     float field_of_view = 60.f;   ///< recomp-force: the field of view in play, up and down (the game's 60 degrees)
-    std::array<int, 3> hud_place{0, 1, 2}; ///< recomp-force: the life bar, score and area map's places (0 top left, 1 top right, 2 bottom left, 3 not shown)
+    std::array<int, 4> hud_place{0, 1, 2, 1}; ///< recomp-force: the life bar, score, area map and AUX ammo's places (0 top left, 1 top right, 2 bottom left, 3 not shown)
     // recomp-force's sticks (Presentation::stick_deadzone_left ...)
     float stick_deadzone_left = .05f;  ///< A share of full tilt, 0..StickDeadZoneMax
     float stick_deadzone_right = .05f;
@@ -314,6 +314,12 @@ struct LauncherSnapshot {
     float progress = -1.f;   ///< The build's progress, 0..1, or -1 when unknown
     bool can_play = false;
     bool can_browse = false; ///< A file dialog is there
+    /// recomp-force's Android app: the file chosen with the system's picker being copied in (1 the game file, 2 the native
+    /// code's folder, 0 none), and what came of the last one
+    int pick = 0;
+    float pick_progress = -1.f;  ///< 0..1, or -1 when unknown
+    std::string pick_note[2];    ///< Of the game file, of the native code
+    bool pick_bad[2] = {};       ///< The note is a failure
     std::string folder;      ///< The user folder (saves, settings, mods)
     /// A newer release (launcher.cpp looks when it starts): offered, being put in place, or failed
     enum class Update { None, Available, Working, Failed };
@@ -413,6 +419,7 @@ struct OverlayAction {
         LauncherBuildSwitch,  ///< recomp-force: build the Switch's native code (on a PC)
         LauncherCancel,   ///< Stop the build
         LauncherBrowse,   ///< Choose the game file with a file dialog
+        LauncherBrowseCode, ///< recomp-force (Android): choose the recomp-android folder a PC made
         LauncherGame,     ///< The game file typed in: `text`
         LauncherFolder,   ///< Open the user folder
         LauncherUpdate,   ///< Download the newer release and put it in place

@@ -758,6 +758,28 @@ static double memory_gb(void) {
     return pages > 0 && size > 0 ? (double)pages * (double)size / 1073741824.0 : 0;
 #endif
 }
+double host_ram_gb(void) { static double gb; if (!gb) gb = memory_gb(); return gb; }   /* (rf/textures.cpp, the renderers: how much they may keep) */
+/* whether there is hardly any memory left (issue #6): on Windows of what programs may ask for (RAM and page file), past
+   which asking for more fails */
+int host_memory_short(void) {   /* PWR_MEMORY_SHORT=1 (a test): always */
+    static int always = -1; if (always < 0) always = getenv("PWR_MEMORY_SHORT") != NULL;
+    if (always) return 1;
+#ifdef _WIN32
+    MEMORYSTATUSEX m; memset(&m, 0, sizeof m); m.dwLength = sizeof m;
+    return GlobalMemoryStatusEx(&m) && m.ullAvailPageFile < 1ull << 30;
+#elif defined(__SWITCH__)
+    uint64_t total, used;
+    rf_nx_memory(&total, &used);
+    return total - used < 160ull << 20;
+#elif defined(__linux__)
+    long avail = -1; char l[128]; FILE *f = fopen("/proc/meminfo", "r");
+    while (f && fgets(l, sizeof l, f)) if (sscanf(l, "MemAvailable: %ld kB", &avail) == 1) break;
+    if (f) fclose(f);
+    return avail >= 0 && avail < 512 * 1024;
+#else
+    return 0;
+#endif
+}
 static double memory_free_gb(void) {   /* what the computer has left at the start (#70: a laptop with 3.7 GB) */
 #ifdef _WIN32
     MEMORYSTATUSEX m; memset(&m, 0, sizeof m); m.dwLength = sizeof m;
@@ -870,9 +892,10 @@ int main(int argc, char **argv) {   /* SDL_main */
     if (argc > 1) {
         mkdir("user", 0777);
         log_start("user/logs");   /* this session's own log (log.c); the launcher's is its own */
+        { extern void sysdata_android_unpack(void); sysdata_android_unpack(); }   /* the system archives (sysdata.c) */
         video_keep_crashed_log(log_path());   /* (a start that ended while opening the graphics: video.c) */
         user_env_file();
-    }
+    } else user_env_lines("user/env.txt");   /* the launcher's switches (RF_UPDATE_URL) */
     g_android_argc = argc; g_android_argv = (const char *const *)argv;
     const int r = rf_main(argc, argv);
     if (argc > 1) android_after_game(0, 1);   /* it could not start (the log says why) */
@@ -1202,7 +1225,10 @@ int main(int argc, char **argv) {
             extern unsigned g_vsgen_compiled, g_vsgen_failed;
             extern int pica_vk_npipes(void);
             fprintf(stderr, "native: vk draws=%llu batches=%llu target-uploads=%llu tex-uploads=%llu vs-compiled=%u vs-failed=%u passes=%llu (%llu without depth) gpu-ms=%llu (passes with depth %llu, without %llu) fence-wait-ms=%llu verts=%llu idx=%llu pipelines=%d\n", g_vk_draws, g_vk_batches, g_vk_uploads, g_vk_tex_uploads, g_vsgen_compiled, g_vsgen_failed, g_vk_passes, g_vk_passes_flat, g_vk_gpu_us / 1000, g_vk_gpu_depth_us / 1000, g_vk_gpu_flat_us / 1000, g_vk_wait_us / 1000, g_vk_verts, g_vk_idx, pica_vk_npipes());
-            { extern unsigned long long g_gs_draws; if (g_gs_draws) fprintf(stderr, "native: geometry-shader draws=%llu (not implemented)\n", g_gs_draws); }
+            { extern unsigned long long g_gs_draws, g_gs_left_out, g_gs_tris, g_gs_ns;
+              if (g_gs_draws) fprintf(stderr, "native: geometry-shader draws=%llu (%llu left out), %llu triangles, %llu ms\n", g_gs_draws, g_gs_left_out, g_gs_tris, g_gs_ns / 1000000); }
+            { extern unsigned g_tex_held, g_tex_held_mb, g_tex_limit_mb, g_tex_let_go;
+              if (g_tex_held) fprintf(stderr, "native: textures: %u held, %u MB of the GPU's memory (those not in use go past %u MB; gone so far: %u)\n", g_tex_held, g_tex_held_mb, g_tex_limit_mb, g_tex_let_go); }
 #ifdef __linux__
             {   /* memory (#66: a phone with 12 GB ran out of it during the opening and froze): this program's resident set and
                    what the device has left, which on a phone also holds the GPU's memory */
