@@ -196,7 +196,8 @@ Everything goes in the user folder (**Open the user folder** on the Game tab):
   make one
 - Switch: `switch/recomp-force/user` on the SD card
 
-It holds your saves (`native-save`), settings, the logs, the native code and its build tools, and texture packs
+It holds your saves (`native-save/recomp-force`; up to 0.0.3 they were in `native-save` itself, which the other 3DS ports
+use too when they are in the same folder: they are copied on the first start, and the old copy stays), settings, the logs, the native code and its build tools, and texture packs
 (`mods/textures`). To bring saves from a 3DS or an emulator, use **Import saves...** on the Game tab and choose the
 folder they are in (a Checkpoint or JKSM backup, or the emulator's folder); your current saves are kept in
 `rf/save-backups`.

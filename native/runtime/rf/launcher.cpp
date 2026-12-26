@@ -1488,7 +1488,7 @@ void OpenFolder(const fs::path& dir) {
 // samus.bmssv, common.bmssv and pkprfl.bmssv. They are the game's own files, kept as they are everywhere: Azahar,
 // Citra and Lime3DS in sdmc/Nintendo 3DS/<0...>/<0...>/title/00040000/001bb200/data/00000001/ (beside a
 // 00000001.metadata, the archive's format, which is not needed here), Checkpoint and JKSM in their backups' folders,
-// and the game here in <user>/native-save/savedata/ (fs.c, $PWR_SAVE_DIR). Import saves... looks under the folder the
+// and the game here in <user>/native-save/recomp-force/savedata/ (fs.c, $PWR_SAVE_DIR). Import saves... looks under the folder the
 // player chooses for one holding profileN folders, 12 folders deep at most (a worker thread), and offers the first:
 // this game's title folder first, then an installation's saves before its save-backups, then the newest; when there
 // are none there, the user folder it is in is searched (an emulator's empty save folder in recomp-force 1.x, whose saves
@@ -1507,7 +1507,7 @@ struct FoundSave {
 fs::path SaveFolder() {   // where the game keeps its saves, from the same working folder (main.c, fs.c)
     const char* dir = std::getenv("PWR_SAVE_DIR");
     std::error_code e;
-    return fs::absolute((dir && *dir ? FromUtf8(dir) : fs::path("user") / "native-save") / "savedata", e);
+    return fs::absolute((dir && *dir ? FromUtf8(dir) : fs::path(rf_save_default())) / "savedata", e);
 }
 
 // A path to compare: whole, with the system's separators (and in lower case on Windows), no separator at the end
@@ -1543,27 +1543,20 @@ std::time_t TimeOf(fs::file_time_type t) {   // file_clock to the system's (file
                                    duration_cast<system_clock::duration>(t - fs::file_time_type::clock::now()));
 }
 
-// The save in `folder`: its profileN folders that hold the game's files (files 0: none)
+// The save in `folder`: the game's profile1.sav to profile3.sav there (files 0: none). (Until 0.0.3 this looked for Samus
+// Returns' files, from the port this one started as, so an import never found any.)
+bool OwnSaveFile(const std::string& name) {   // (in lower case)
+    return name.size() == 12 && !name.compare(0, 7, "profile") && std::isdigit(static_cast<unsigned char>(name[7])) && !name.compare(8, 4, ".sav");
+}
 FoundSave SaveAt(const fs::path& folder) {
     FoundSave save{folder};
     constexpr auto skip = fs::directory_options::skip_permission_denied;
     std::error_code e;
     for (fs::directory_iterator it(folder, skip, e), end; !e && it != end; it.increment(e)) {
-        const std::string name = Utf8(it->path().filename());
-        std::error_code d;
-        if (name.size() != 8 || Lower(name.substr(0, 7)) != "profile" || !std::isdigit(static_cast<unsigned char>(name[7])) ||
-            !it->is_directory(d)) {
-            continue;
-        }
-        bool any = false;
-        std::error_code f;
-        for (fs::directory_iterator file(it->path(), skip, f), fend; !f && file != fend; file.increment(f)) {
-            std::error_code r;
-            if (Lower(Utf8(file->path().extension())) != ".bmssv" || !file->is_regular_file(r)) continue;
-            any = true;
-            save.modified = std::max(save.modified, file->last_write_time(r));
-        }
-        save.files += any;
+        std::error_code r;
+        if (!OwnSaveFile(Lower(Utf8(it->path().filename()))) || !it->is_regular_file(r)) continue;
+        save.files++;
+        save.modified = std::max(save.modified, it->last_write_time(r));
     }
     return save;
 }
@@ -1572,7 +1565,7 @@ FoundSave SaveAt(const fs::path& folder) {
 // cannot take long): this game's title first, then saves in use before backups, then the newest. Never the saves here.
 std::vector<FoundSave> FindSaves(const fs::path& start) {
     constexpr int MaxFolders = 20000, MaxDepth = 12;
-    const fs::path own = SaveFolder().parent_path();   // native-save: the saves here, and an import's leftovers there
+    const fs::path own = SaveFolder().parent_path();   // native-save/recomp-force: the saves here, and an import's leftovers there
     std::vector<FoundSave> found;
     const auto add = [&](FoundSave save) {
         if (Inside(save.folder, own)) return;
@@ -3351,6 +3344,7 @@ void Setup() {
     setenv("PYTHONUNBUFFERED", "1", 1); setenv("PYTHONUTF8", "1", 1); setenv("PYTHONDONTWRITEBYTECODE", "1", 1);
     unsetenv("PYTHONHOME"); unsetenv("PYTHONPATH");
 #endif
+    rf_save_own();   // (the saves of before, into this game's own folder)
 }
 
 #if defined(__ANDROID__) || defined(__SWITCH__)
@@ -3527,6 +3521,67 @@ int Launcher() {
 }
 
 } // namespace
+
+// This game's saves have a folder of their own, native-save/recomp-force. They were in native-save itself, as the other 3DS
+// ports' are: with two of them in one folder (the AppImages with a user/ beside them) both had the same savedata, and a game
+// that finds a save format there that is not its own formats it, which removes every file in it (3DNewLand's #62).
+// The saves of before are copied over once, and stay where they were; until that has worked they are used there.
+extern "C" const char* rf_save_default(void) {
+    std::error_code e;
+    if (!fs::exists("user/native-save/recomp-force", e) && SaveAt("user/native-save/savedata").files > 0) return "user/native-save";
+    return "user/native-save/recomp-force";
+}
+extern "C" void rf_save_own(void) {   // the launcher's start and the game's (from the folder user/ is in)
+    if (const char* dir = std::getenv("PWR_SAVE_DIR"); dir && *dir) return;   // (saves somewhere else: not these)
+    const fs::path shared = fs::path("user") / "native-save", own = shared / "recomp-force", made = shared / "recomp-force.new";
+    std::error_code e;
+    if (fs::exists(own, e) || SaveAt(shared / "savedata").files == 0) return;
+    fs::remove_all(made, e);
+    e.clear();
+    fs::create_directories(made / "savedata", e);
+    for (fs::directory_iterator it(shared / "savedata", e), end; !e && it != end; it.increment(e)) {
+        const std::string name = Lower(Utf8(it->path().filename()));
+        if (!(OwnSaveFile(name))) continue;   // (its profileN.sav files; the rest are other games')
+        fs::copy(it->path(), made / "savedata" / it->path().filename(), fs::copy_options::recursive, e);
+        if (e) break;
+    }
+    std::error_code x;
+    for (fs::recursive_directory_iterator it(made / "savedata", x), end; !e && !x && it != end; it.increment(x)) {   // as old as they were
+        std::error_code t;
+        if (!it->is_regular_file(t)) continue;
+        if (const auto when = fs::last_write_time(shared / "savedata" / fs::relative(it->path(), made / "savedata", t), t); !t) fs::last_write_time(it->path(), when, t);
+    }
+    if (!e) {   // the game's own format (fs.c save_format_kept): the one there can be another game's
+        const std::uint32_t format[4] = {512 * 0x200u, 0, 32, 1};
+        std::ofstream out(made / "savedata" / ".format", std::ios::binary);
+        out.write(reinterpret_cast<const char*>(format), sizeof format);
+        out.close();
+        if (!out) e = std::make_error_code(std::errc::io_error);
+    }
+    x.clear();
+    if (!e && fs::is_directory(shared / "extdata", x)) fs::copy(shared / "extdata", made / "extdata", fs::copy_options::recursive, e);
+    if (!e) fs::rename(made, own, e);
+    if (e) {
+        std::fprintf(stderr, "saves: they could not be copied to a folder of this game's own (%s): used where they are, in user/native-save\n", e.message().c_str());
+        fs::remove_all(made, x);
+        return;
+    }
+    std::fprintf(stderr, "saves: copied from user/native-save/savedata to this game's own folder, user/native-save/recomp-force (the old copy stays)\n");
+}
+// The game formats its save, which empties it (fs.c): the files there go to user/rf/save-backups first
+extern "C" void rf_save_backup(const char* savedata) {
+    const fs::path from = FromUtf8(savedata), backups = fs::path("user") / "rf" / "save-backups";
+    if (SaveAt(from).files == 0) return;
+    const std::string stamp = LocalTime(std::time(nullptr), "%Y-%m-%d_%H-%M-%S") + "_formatted";
+    std::error_code e;
+    fs::path to = backups / stamp;
+    for (int n = 2; fs::exists(to, e); ++n) to = backups / (stamp + "_" + std::to_string(n));
+    e.clear();
+    fs::create_directories(to, e);
+    if (!e) fs::copy(from, to / "savedata", fs::copy_options::recursive, e);
+    std::fprintf(stderr, "saves: the game formats its save: the one there %s user/rf/save-backups/%s%s%s\n", e ? "could not be copied to" : "copied to",
+                 Utf8(to.filename()).c_str(), e ? ": " : "", e ? e.message().c_str() : "");
+}
 
 extern "C" int rf_launcher_direct(void);
 // main.c, when the program is started on its own: the launcher until it is closed. 0 when closed normally. On the Switch

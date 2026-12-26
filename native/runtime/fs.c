@@ -69,6 +69,22 @@ static void fs_path(uint32_t type, uint32_t size, uint32_t ptr, char *out, size_
     }
 }
 
+/* Saves brought from a 3DS or an emulator have no savedata/.format (they keep it outside the save's files), and the game,
+   told "not formatted", empties them. With the game's files there the save is formatted, as the game itself does it: 512
+   blocks, no folders, 32 files, duplicated. */
+static void save_format_kept(void) {
+    static const uint32_t info[4] = { 512 * 0x200u, 0, 32, 1 };
+    char p[1100]; FILE *f; int files = 0;
+    snprintf(p, sizeof p, "%s/savedata/.format", save_root());
+    if ((f = fopen(p, "rb"))) { fclose(f); return; }
+    for (int i = 1; i <= 3; i++) {
+        char q[1100]; snprintf(q, sizeof q, "%s/savedata/profile%d.sav", save_root(), i);
+        if ((f = fopen(q, "rb"))) { if (fgetc(f) != EOF) files++; fclose(f); }
+    }
+    if (!files) return;   /* no save: the game formats it */
+    if ((f = fopen(p, "wb"))) { fwrite(info, sizeof info, 1, f); fclose(f); }
+    fprintf(stderr, "svc: fs: a save without its format (%d of its 3 files, brought from elsewhere): kept as it is\n", files);
+}
 static uint32_t open_archive(uint32_t id, uint32_t ptype, uint32_t psize, uint32_t pptr, uint64_t *handle) {
     int slot = -1;
     for (int i = 1; i < MAX_ARCH; i++) if (!archives[i].id) { slot = i; break; }
@@ -205,6 +221,7 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
     case 0x83F: cmd[0] = HDR(0x83F, 1, 0); cmd[1] = RES_OK; return;
     case 0x845: {   /* GetFormatInfo(archive, path) -> total size, folders, files, duplicate data: the save data's, as its
                        FormatSaveData left them (savedata/.format), else "not formatted" and the game formats it */
+        save_format_kept();
         char p[1100]; uint32_t info[4] = {0}; FILE *f;
         snprintf(p, sizeof p, "%s/savedata/.format", save_root());
         if (cmd[1] != 4 || !(f = fopen(p, "rb"))) { cmd[0] = HDR(0x845, 1, 0); cmd[1] = RES_NOT_FORMATTED; return; }
@@ -216,6 +233,7 @@ void fs_user_handle(KThread *t, uint32_t *cmd, KObject *s) {
                        the save data emptied, its format kept for GetFormatInfo */
         if (cmd[1] != 4) { fprintf(stderr, "svc: fs: FormatSaveData of archive %#x not supported\n", cmd[1]); cmd[0] = HDR(0x84C, 1, 0); cmd[1] = RES_UNSUPPORTED; return; }
         char p[1100]; snprintf(p, sizeof p, "%s/savedata", save_root()); mkdirs(p);
+        { extern void rf_save_backup(const char *savedata); rf_save_backup(p); }
         DIR *d = opendir(p); struct dirent *e;
         while (d && (e = readdir(d))) {   /* the files the old save had (the game writes no folders in it) */
             if (e->d_name[0] == '.') continue;

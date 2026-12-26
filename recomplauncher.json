@@ -4,11 +4,21 @@
     "name": "Recomp Force",
     "repo": "gminustwo/recomp-force",
     "saves": [
+        "{install}/user/native-save/recomp-force/savedata",
+        "{local}/recomp-force/user/native-save/recomp-force/savedata",
         "{install}/user/native-save/savedata",
         "{local}/recomp-force/user/native-save/savedata"
     ],
     "folders": {
         "saves": [
+            {
+                "path": "{install}/user/native-save/recomp-force/savedata",
+                "if": "{install}/user/native-save/recomp-force/savedata"
+            },
+            {
+                "path": "{local}/recomp-force/user/native-save/recomp-force/savedata",
+                "if": "{local}/recomp-force/user/native-save/recomp-force/savedata"
+            },
             {
                 "path": "{install}/user/native-save/savedata",
                 "if": "{install}/user/native-save/savedata"
