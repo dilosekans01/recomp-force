@@ -1050,8 +1050,26 @@ void gsp_handle(KThread *t, uint32_t *cmd, KObject *s) {
         k_trace("gsp: WriteHWRegs%s %06x size=%x first=%08x", id == 2 ? "WithMask" : "", off, size, size >= 4 ? rd32(data) : 0);
         cmd[0] = HDR(id, 1, 0); cmd[1] = RES_OK; break;
     }
+    case 0x18: {   /* ImportDisplayCaptureInfo: for each screen its left and right pictures' addresses, format and stride, as the
+                      game last gave them. A game saves both screens' pictures with it before it opens a library applet; an
+                      answer with nothing but the result had Super Mario 3D Land copy from address 1, all over the 4 GiB:
+                      zeros on a PC, a crash on the Switch (3DNewLand's #50) */
+        cmd[0] = HDR(0x18, 9, 0); cmd[1] = RES_OK;
+        for (int scr = 0; scr < 2; scr++) {
+            uint32_t *o = &cmd[2 + 4 * scr];
+            o[0] = o[1] = screens[scr].addr; o[2] = screens[scr].format; o[3] = screens[scr].stride;
+            if (screens[scr].right) o[1] = screens[scr].right;
+            for (int q = 0; shmem && shmem->addr && q < nthreads; q++) {
+                const uint32_t b = sh() + 0x200u + 0x80u * (uint32_t)q + (scr ? 0x40u : 0u), e = b + 4 + 0x1Cu * (rd8(b) & 1);
+                if (!rd32(e + 4)) continue;
+                o[0] = rd32(e + 4); o[1] = rd32(e + 8); o[2] = rd32(e + 16); o[3] = rd32(e + 12); break;
+            }
+        }
+        k_trace("gsp: ImportDisplayCaptureInfo top %08x %08x %x %u, bottom %08x %08x %x %u", cmd[2], cmd[3], cmd[4], cmd[5], cmd[6], cmd[7], cmd[8], cmd[9]);
+        break;
+    }
     case 0x04: case 0x08: case 0x09: case 0x0B: case 0x10: case 0x16: case 0x17:
-    case 0x18: case 0x19: case 0x1A: case 0x1E: case 0x1F:
+    case 0x19: case 0x1A: case 0x1E: case 0x1F:
         /* WriteHWRegs, WriteHWRegsWithMask, ReadHWRegs (zeros), Flush/InvalidateDataCache, SetLcdForceBlack,
            SetAxiConfigQoSMode, AcquireRight, ReleaseRight, ImportDisplayCaptureInfo, Save/RestoreVramSysArea, ... */
         if (id == 0x08) rt_mem_written(cmd[1], cmd[1] + cmd[2]);   /* FlushDataCache: the game's writes there reach the GPU */

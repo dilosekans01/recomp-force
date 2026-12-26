@@ -15,7 +15,7 @@
  *   --preload-shaders=off   do not build the shaders of earlier sessions at start-up (pwr_shaders.bin)
  *   --settings    the player's settings (default user/rf/settings.ini, or ../rf/settings.ini from user/native)
  *   --texture-pack <folder>   a texture pack to use (repeatable, highest priority first; the launcher passes the enabled ones)
- * Save data goes to $PWR_SAVE_DIR (default user/native-save). PWR_TRACE=1 logs kernel calls and IPC.
+ * Save data goes to $PWR_SAVE_DIR (default user/native-save/recomp-force). PWR_TRACE=1 logs kernel calls and IPC.
  * The guest main thread runs on its own host thread; this thread owns the window and drives VBlank at 60 Hz. */
 #ifndef _WIN32
 #define _GNU_SOURCE   /* glibc's dladdr, Dl_info and REG_RIP (the crash report, crash_report) */
@@ -992,7 +992,8 @@ int main(int argc, char **argv) {
         module = module_path;
     }
     if (!getenv("PWR_SAVE_DIR")) {
-        snprintf(save_path, sizeof save_path, "PWR_SAVE_DIR=%s", "user/native-save");
+        rf_save_own();   /* (the saves of before, into this game's own folder: launcher.cpp) */
+        snprintf(save_path, sizeof save_path, "PWR_SAVE_DIR=%s", rf_save_default());
         putenv(save_path);
     }
     if (!settings) settings = exists("../rf/settings.ini") && !exists("user/rf/settings.ini") ? "../rf/settings.ini" : "user/rf/settings.ini";   /* (none yet: they and the save states go to user/, not beside the program's folder) */

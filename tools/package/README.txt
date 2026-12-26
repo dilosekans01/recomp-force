@@ -58,7 +58,7 @@ Everything goes in the user folder ("Open the user folder" on the Game tab):
 - Linux: ~/.local/share/recomp-force/user, or a user/ folder beside the AppImage if you make one
 - macOS: ~/Library/Application Support/recomp-force/user, or a user/ folder beside recomp-force.app
   if you make one
-It holds your saves (native-save), settings, the logs, the native code and its build tools, and
+It holds your saves (native-save/recomp-force), settings, the logs, the native code and its build tools, and
 texture packs (mods/textures). To bring saves from a 3DS or an emulator, use "Import saves..."
 on the Game tab and choose the folder they are in (a Checkpoint or JKSM backup, or the
 emulator's folder); your current saves are kept in rf/save-backups.
