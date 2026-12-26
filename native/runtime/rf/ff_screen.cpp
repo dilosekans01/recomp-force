@@ -1137,6 +1137,9 @@ static std::atomic<float> room_banner{0.f};
 extern "C" void ff_room_banner(float bottom) { room_banner.store(bottom, std::memory_order_relaxed); }
 extern "C" int ff_anark_layout(const RfAnarkQuad* q, int n, RfOverlayMove* mv, RfOverlayPlace* pl) {
     top_allowed = false; paint_placed = false;
+    // (each frame anew: it once stayed set, so after any Blast Ball match no menu was laid out for the rest of the session,
+    // the loadout's touch screen lying over its panels with no READY [R]; issue #5, 2026-12-26)
+    side_placed = false;
     struct Held {   // (at each return: a layout without those menus lets their state go)
         Held() { held_ran.store(false, std::memory_order_relaxed); }
         ~Held() {
