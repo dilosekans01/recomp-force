@@ -11,7 +11,7 @@ plugins {
 // recomp-force's version, as the PC builds have it (native/CMakeLists.txt)
 val rfVersion: String = Regex("""set\(RF_NATIVE_VERSION "([^"]+)"\)""")
     .find(rootProject.file("../CMakeLists.txt").readText())?.groupValues?.get(1) ?: error("no RF_NATIVE_VERSION")
-val rfVersionCode: Int = rfVersion.split(".").map { it.toIntOrNull() ?: 0 }.let {
+val rfVersionCode: Int = rfVersion.split(".").map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }.let {
     it.getOrElse(0) { 0 } * 10000 + it.getOrElse(1) { 0 } * 100 + it.getOrElse(2) { 0 }
 }
 
@@ -66,6 +66,7 @@ android {
     sourceSets {
         named("main") {
             java.srcDirs("src/main/java", "$sdlSource/android-project/app/src/main/java")   // SDL's Java side
+            assets.srcDir(layout.buildDirectory.dir("generated/sysdata-assets"))   // sysdata/ (below)
         }
     }
 
@@ -133,3 +134,11 @@ android.applicationVariants.configureEach {
             "recomp-force-$rfVersion-android-arm64${if (buildType.name == "release") "" else "-" + buildType.name}.apk"
     }
 }
+
+// The open-source 3DS system archives (externals/open_source_archives: the bad word list, the font) as the
+// APK's assets/sysdata/: the game unpacks them into its user/sysdata/ at its start (native/runtime/sysdata.c)
+val sysdataAssets = tasks.register<Copy>("sysdataAssets") {
+    from("../../../externals/open_source_archives") { include("*.romfs", "README.md", "OFL-Montserrat.txt") }
+    into(layout.buildDirectory.dir("generated/sysdata-assets/sysdata"))
+}
+tasks.named("preBuild") { dependsOn(sysdataAssets) }

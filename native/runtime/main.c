@@ -892,9 +892,10 @@ int main(int argc, char **argv) {   /* SDL_main */
     if (argc > 1) {
         mkdir("user", 0777);
         log_start("user/logs");   /* this session's own log (log.c); the launcher's is its own */
+        { extern void sysdata_android_unpack(void); sysdata_android_unpack(); }   /* the system archives (sysdata.c) */
         video_keep_crashed_log(log_path());   /* (a start that ended while opening the graphics: video.c) */
         user_env_file();
-    }
+    } else user_env_lines("user/env.txt");   /* the launcher's switches (RF_UPDATE_URL) */
     g_android_argc = argc; g_android_argv = (const char *const *)argv;
     const int r = rf_main(argc, argv);
     if (argc > 1) android_after_game(0, 1);   /* it could not start (the log says why) */

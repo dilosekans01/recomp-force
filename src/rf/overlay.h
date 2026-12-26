@@ -314,6 +314,12 @@ struct LauncherSnapshot {
     float progress = -1.f;   ///< The build's progress, 0..1, or -1 when unknown
     bool can_play = false;
     bool can_browse = false; ///< A file dialog is there
+    /// recomp-force's Android app: the file chosen with the system's picker being copied in (1 the game file, 2 the native
+    /// code's folder, 0 none), and what came of the last one
+    int pick = 0;
+    float pick_progress = -1.f;  ///< 0..1, or -1 when unknown
+    std::string pick_note[2];    ///< Of the game file, of the native code
+    bool pick_bad[2] = {};       ///< The note is a failure
     std::string folder;      ///< The user folder (saves, settings, mods)
     /// A newer release (launcher.cpp looks when it starts): offered, being put in place, or failed
     enum class Update { None, Available, Working, Failed };
@@ -413,6 +419,7 @@ struct OverlayAction {
         LauncherBuildSwitch,  ///< recomp-force: build the Switch's native code (on a PC)
         LauncherCancel,   ///< Stop the build
         LauncherBrowse,   ///< Choose the game file with a file dialog
+        LauncherBrowseCode, ///< recomp-force (Android): choose the recomp-android folder a PC made
         LauncherGame,     ///< The game file typed in: `text`
         LauncherFolder,   ///< Open the user folder
         LauncherUpdate,   ///< Download the newer release and put it in place

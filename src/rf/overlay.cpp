@@ -2862,11 +2862,29 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
     }
     if (l.can_browse) {
         ImGui::SameLine();
+        ImGui::BeginDisabled(l.pick != 0);
         if (ImGui::Button("Browse...")) {
             Act(OverlayAction::Kind::LauncherBrowse);
         }
+        ImGui::EndDisabled();
     }
-    if (!l.game_note.empty()) {
+    // the Android app's copies of what its picker chose: how far, then what came of it
+    const auto picked = [&](int which) {
+        if (l.pick == which) {
+            ImGui::ProgressBar(l.pick_progress >= 0.f ? l.pick_progress : 0.f, {-FLT_MIN, 0.f});
+        } else if (!l.pick_note[which - 1].empty()) {
+            ImGui::PushTextWrapPos(0.f);
+            ImGui::TextColored(l.pick_bad[which - 1] ? bad : good, "%s", l.pick_note[which - 1].c_str());
+            ImGui::PopTextWrapPos();
+        }
+    };
+    if (l.pick == 1 || !l.pick_note[0].empty()) {
+        ImGui::SetCursorPosX(label_width);
+        ImGui::BeginGroup();
+        picked(1);
+        ImGui::EndGroup();
+    }
+    if (!l.game_note.empty() && !(l.game.empty() && (l.pick == 1 || l.pick_bad[0]))) {   // (the pick's own words then)
         ImGui::SetCursorPosX(label_width);
         ImGui::PushTextWrapPos(0.f);
         ImGui::TextColored(bad, "%s", l.game_note.c_str());
@@ -2905,10 +2923,16 @@ void Overlay::DrawLauncher(const LauncherSnapshot& l, float label_width,
         if (l.code != Code::Ready) {
             ImGui::PushTextWrapPos(0.f);
             Note("Build it on a PC: in recomp-force for Windows or Linux, choose the same game file and click Build for "
-                 "Android on its Game tab. Then copy the recomp-android folder it makes (in its user/rf folder) into "
-                 "this app's user/rf folder, shown below.");
+                 "Android on its Game tab. Copy the recomp-android folder it makes (in its user/rf folder) to this "
+                 "phone, into Download for example. Here, open it and tap Use this folder.");
             ImGui::PopTextWrapPos();
+            ImGui::BeginDisabled(l.pick != 0);
+            if (ImGui::Button("Choose recomp-android...", {width, 0.f})) {
+                Act(OverlayAction::Kind::LauncherBrowseCode);
+            }
+            ImGui::EndDisabled();
         }
+        picked(2);
 #endif
     } else {
         ImGui::BeginDisabled(l.game.empty() || !l.game_note.empty());

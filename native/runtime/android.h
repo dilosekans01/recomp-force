@@ -31,6 +31,8 @@ const char *rf_android_native_libs(void);
 /* The system's file picker for a GPU driver package (.zip); RfActivity unpacks the one chosen and tells the launcher
    (rf_gpu_driver_installed, launcher.cpp) */
 void rf_android_pick_gpu_driver(void);
+/* the system's picker for the game file (2) or the PC's recomp-android folder (3), copied into `into` (RfActivity.pickFiles) */
+void rf_android_pick_files(int what, const char *into);
 /* A page in the system's browser (the launcher's Discord button, the bug reports' sign-in page and issue) */
 void rf_android_open_url(const char *url);
 /* An HTTPS request for the launcher's bug reports (RfActivity.httpRequest, on the calling thread): `headers` one a

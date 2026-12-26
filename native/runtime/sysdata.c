@@ -11,6 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __ANDROID__
+#include <sys/stat.h>
+#endif
 
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -32,6 +35,31 @@ int sysdata_path(const char *name, char *out, size_t n) {
     if ((f = fopen(out, "rb"))) { fclose(f); return 1; }
     return 0;
 }
+
+#ifdef __ANDROID__
+/* The Android app: the archives are its APK's assets/sysdata/ (SDL reads assets by relative paths): copied once into
+   user/sysdata/, where sysdata_path finds them (main.c, after it moves into the app's folder) */
+void sysdata_android_unpack(void) {
+    static const char *const names[] = { "bad_word_list.app.romfs", "shared_font.app.romfs" };
+    mkdir("user", 0777); mkdir("user/sysdata", 0777);
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        char out[256], in[128];
+        snprintf(out, sizeof out, "user/sysdata/%s", names[i]);
+        FILE *f = fopen(out, "rb");
+        if (f) { fclose(f); continue; }
+        snprintf(in, sizeof in, "sysdata/%s", names[i]);
+        SDL_RWops *rw = SDL_RWFromFile(in, "rb");
+        if (!rw) { fprintf(stderr, "sysdata: %s is not in the app: %s\n", in, SDL_GetError()); continue; }
+        const Sint64 n = SDL_RWsize(rw);
+        uint8_t *buf = n > 0 ? malloc((size_t)n) : NULL;
+        if (buf && SDL_RWread(rw, buf, 1, (size_t)n) == (size_t)n && (f = fopen(out, "wb"))) {
+            fwrite(buf, 1, (size_t)n, f); fclose(f);
+            fprintf(stderr, "sysdata: %s unpacked from the app (%lld bytes)\n", names[i], (long long)n);
+        }
+        free(buf); SDL_RWclose(rw);
+    }
+}
+#endif
 
 static uint8_t *read_file(const char *path, size_t *size) {
     FILE *f = fopen(path, "rb");
