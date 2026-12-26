@@ -131,12 +131,17 @@ static int load_dump(const char *path) {
     if (read_at(f, 0, h, sizeof h)) goto bad;
     if (!memcmp(h + 0x100, "NCSD", 4)) { ncch = (uint64_t)le32(h + 0x120) * MEDIA; if (read_at(f, ncch, h, sizeof h)) goto bad; }
     if (memcmp(h + 0x100, "NCCH", 4)) { fprintf(stderr, "native: %s is not a 3DS game dump\n", path); dump_close(f); return -1; }
-    if (!(h[0x188 + 7] & 4)) { fprintf(stderr, "native: the dump is encrypted; decrypt it first\n"); dump_close(f); return -1; }
+    if (!(h[0x188 + 7] & 4)) {   /* marked encrypted; some decrypted dumps still are: their ExeFS names its .code in the clear */
+        uint8_t first[8];
+        if (read_at(f, ncch + (uint64_t)le32(h + 0x1A0) * MEDIA, first, sizeof first) || memcmp(first, ".code\0\0\0", 8)) {
+            fprintf(stderr, "native: the dump is encrypted; decrypt it first\n"); dump_close(f); return -1;
+        }
+    }
     g_program_id = le64(h + 0x118);
     g_samus_returns = g_program_id == 0x00040000001BB200ull;
     input_game_defaults(g_samus_returns);
-    if (le64(h + 0x118) != 0x000400000016E300ull)
-        fprintf(stderr, "native: warning: program %016llx is not Metroid Prime: Federation Force (USA)\n", (unsigned long long)le64(h + 0x118));
+    if (g_program_id != RF_PROGRAM_USA && g_program_id != RF_PROGRAM_EUR)
+        fprintf(stderr, "native: warning: program %016llx is not Metroid Prime: Federation Force (USA or Europe)\n", (unsigned long long)g_program_id);
     uint8_t ex[0x800];
     if (read_at(f, ncch + 0x200, ex, sizeof ex)) goto bad;
     rf_mods_exheader(ex, sizeof ex);   /* a game mod's exheader.bin (segment sizes, services) */

@@ -14,10 +14,18 @@ extern "C" {
 int rf_settings_load(const char *path);
 /* Game frame rate the settings ask for (30, 60, 90, 120 or 144). */
 int rf_settings_frame_rate(void);
+/* The game's releases the port runs, by title ID (main.c, from the dump): one code and the same files, but for the file
+   with their IDs (ini/skuinfo) */
+#define RF_PROGRAM_USA 0x000400000016E300ull
+#define RF_PROGRAM_EUR 0x0004000000175200ull
+extern uint64_t g_program_id;
 /* The game's language (a 3DS system language: 1 English, 2 French, 5 Spanish, 3 German, 4 Italian, 8 Dutch) and the
-   console region it needs (1 USA, 2 Europe: the game shows German, Italian and Dutch only there) */
+   console region (1 USA, 2 Europe): the European release's, or what the language needs */
 int rf_settings_language(void);
 int rf_settings_region(void);
+/* The hash (FNV-1a) of n of the game's characters (UTF-16) at a guest address: how the port knows the game's sentences it
+   says otherwise, in each language (anark_draw.cpp, ff_patches.cpp) */
+uint32_t ff_text_hash(uint32_t text, uint32_t n);
 int rf_settings_wide_culling(void);          /* the game draws all of a wider view (the menu's "Draw only the 3DS's view" off) */
 /* The player's name in the game's lobbies (its screen name from the friends service, frd:u GetMyScreenName, and the
    console's user name): settings.ini [General] player_name, at most 10 characters; "Player" when none is given */

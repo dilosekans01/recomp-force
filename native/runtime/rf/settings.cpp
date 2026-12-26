@@ -276,6 +276,7 @@ extern "C" int rf_settings_language(void) {
 }
 
 extern "C" int rf_settings_region(void) {
+    if (g_program_id == RF_PROGRAM_EUR) return 2;
     const int language = rf_settings_language();
     for (const auto& l : MSR::Languages) {
         if (l.value == language) return l.european ? 2 : 1;   // Europe, else the game's own (USA)
