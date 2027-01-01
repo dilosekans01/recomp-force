@@ -175,8 +175,7 @@ jobs:
               -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
               -DSHADERC_SKIP_TESTS=ON \
               -DSHADERC_SKIP_EXAMPLES=ON \
-              -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
-              -DSHADERC_SKIP_INSTALL=ON
+              -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
             cmake --build "$deps/shaderc-build" --target shaderc_shared -j 3
           }
           if ! build_shaderc 2>&1 | tee "$log"; then
