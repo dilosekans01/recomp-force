@@ -217,10 +217,19 @@ jobs:
           RF_JOBS: 3
           RF_UPDATE_REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
           export PATH="$RUNNER_TEMP/rf-deps/glslang-host/bin:$PATH"
-          command -v glslangValidator
-          bash tools/package/macos.sh "$GITHUB_WORKSPACE/build-macos"
+          command -v glslangValidator || exit 1
+          log="$RUNNER_TEMP/macos-build.log"
+          if ! bash tools/package/macos.sh "$GITHUB_WORKSPACE/build-macos" 2>&1 | tee "$log"; then
+            {
+              echo '### macOS build failed'
+              echo '```'
+              tail -150 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
