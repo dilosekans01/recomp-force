@@ -5,7 +5,7 @@
 # normal pushes cost nothing. To make a release, raise RF_NATIVE_VERSION, add
 # .github/release-notes/<version>.md if wanted, and push (or push a v<version> tag).
 #
-# Packages: Windows x64, Linux x86_64 AppImage, macOS arm64, and the experimental Android arm64 APK.
+# Packages: Windows x64, Linux x86_64 AppImage, and the experimental Android arm64 APK.
 name: Release
 
 on:
@@ -139,103 +139,6 @@ jobs:
           path: dist/*.AppImage
           if-no-files-found: error
 
-  macos:
-    name: macOS arm64
-    needs: prepare
-    if: needs.prepare.outputs.publish == 'true'
-    # The arm64 runner pool is often full and cancels jobs before they start, so build the arm64 app
-    # on an Intel runner instead (CMake and Apple's toolchain cross-compile it).
-    runs-on: macos-15-intel
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install build tools
-        run: |
-          command -v cmake >/dev/null || brew install cmake
-          command -v ninja >/dev/null || brew install ninja
-      - name: Build shaderc for macOS 13 (arm64)
-        run: |
-          set -uo pipefail
-          log="$RUNNER_TEMP/shaderc-build.log"
-          build_shaderc() {
-            set -e
-            deps="$RUNNER_TEMP/rf-deps"
-            fetch() {
-              mkdir -p "$2"
-              curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
-            }
-            fetch https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz "$deps/shaderc"
-            fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/fb1379425b16e58dcbdda7be0f8604a7f5cdce78.tar.gz "$deps/shaderc/third_party/spirv-headers"
-            fetch https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz "$deps/shaderc/third_party/spirv-tools"
-            fetch https://github.com/KhronosGroup/glslang/archive/d1af4663be4afac702c852479b233a93272165b9.tar.gz "$deps/shaderc/third_party/glslang"
-            cmake -S "$deps/shaderc" -B "$deps/shaderc-build" -G Ninja \
-              -DCMAKE_BUILD_TYPE=Release \
-              -DCMAKE_OSX_ARCHITECTURES=arm64 \
-              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-              -DSHADERC_SKIP_TESTS=ON \
-              -DSHADERC_SKIP_EXAMPLES=ON \
-              -DSHADERC_SKIP_COPYRIGHT_CHECK=ON
-            cmake --build "$deps/shaderc-build" --target shaderc_shared -j 3
-          }
-          if ! build_shaderc 2>&1 | tee "$log"; then
-            {
-              echo '### shaderc build failed'
-              echo '```'
-              tail -120 "$log"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-      - name: Download build libraries
-        run: |
-          set -euo pipefail
-          deps="$RUNNER_TEMP/rf-deps"
-          fetch() {
-            mkdir -p "$2"
-            curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
-          }
-          fetch https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz "$deps/sdl2"
-          fetch https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz "$deps/zstd"
-          fetch https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.57.tar.gz "$deps/libpng"
-          mkdir -p "$deps/moltenvk"
-          curl -fsSL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar |
-            tar -x -C "$deps/moltenvk" --strip-components=1
-          # Host shader compiler for the Intel runner (the release archive is universal).
-          mkdir -p "$deps/glslang-host"
-          curl -fsSL https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz |
-            tar -xz -C "$deps/glslang-host"
-      - name: Build macOS app (arm64)
-        env:
-          RF_SDL2_SOURCE: ${{ runner.temp }}/rf-deps/sdl2
-          RF_ZSTD_SOURCE: ${{ runner.temp }}/rf-deps/zstd
-          RF_PNG_SOURCE: ${{ runner.temp }}/rf-deps/libpng
-          MOLTENVK: ${{ runner.temp }}/rf-deps/moltenvk
-          SHADERC: ${{ runner.temp }}/rf-deps/shaderc-build/libshaderc/libshaderc_shared.1.dylib
-          SHADERC_LICENSE: ${{ runner.temp }}/rf-deps/shaderc/LICENSE
-          RF_NETDEPS: ${{ github.workspace }}/build-macos/netdeps
-          RF_JOBS: 3
-          RF_UPDATE_REPO: ${{ github.repository }}
-        run: |
-          set -uo pipefail
-          export PATH="$RUNNER_TEMP/rf-deps/glslang-host/bin:$PATH"
-          command -v glslangValidator || exit 1
-          log="$RUNNER_TEMP/macos-build.log"
-          if ! bash tools/package/macos.sh "$GITHUB_WORKSPACE/build-macos" 2>&1 | tee "$log"; then
-            {
-              echo '### macOS build failed'
-              echo '```'
-              tail -150 "$log"
-              echo '```'
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-      - uses: actions/upload-artifact@v7
-        with:
-          name: macos-arm64
-          path: dist/*.zip
-          if-no-files-found: error
-
   android:
     name: Android arm64
     needs: prepare
@@ -287,12 +190,11 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    needs: [prepare, windows, linux, macos, android]
+    needs: [prepare, windows, linux, android]
     if: >-
       needs.prepare.outputs.publish == 'true' &&
       needs.windows.result == 'success' &&
       needs.linux.result == 'success' &&
-      needs.macos.result == 'success' &&
       needs.android.result == 'success'
     runs-on: ubuntu-24.04
     steps:
@@ -310,7 +212,6 @@ jobs:
           for file in \
             "recomp-force-$VERSION-windows-x64.zip" \
             "recomp-force-$VERSION-x86_64.AppImage" \
-            "recomp-force-$VERSION-macos-arm64.zip" \
             "recomp-force-$VERSION-android-arm64.apk"; do
             test -f "dist/$file" || { echo "missing dist/$file" >&2; exit 1; }
           done
@@ -318,7 +219,6 @@ jobs:
           files=(
             "dist/recomp-force-$VERSION-windows-x64.zip"
             "dist/recomp-force-$VERSION-x86_64.AppImage"
-            "dist/recomp-force-$VERSION-macos-arm64.zip"
             "dist/recomp-force-$VERSION-android-arm64.apk"
           )
           if [ -f "$notes" ]; then
