@@ -18,7 +18,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.repository }}
+  group: release-${{ github.repository }}-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -142,7 +142,7 @@ jobs:
     name: macOS arm64
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
