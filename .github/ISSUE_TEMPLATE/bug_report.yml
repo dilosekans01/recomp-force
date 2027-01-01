@@ -26,7 +26,7 @@ body:
         - Windows (the release zip)
         - Steam Deck (the AppImage)
         - Linux desktop, x86_64 (the AppImage)
-        - macOS, Apple Silicon
+        - macOS, Apple Silicon (built from source)
         - Nintendo Switch (the .nro)
         - Built from source
     validations:

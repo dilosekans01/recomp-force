@@ -63,7 +63,8 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
 
 ## Known issues
 
-- The macOS app is not notarized (see [Play](#play)).
+- macOS packages are not built by the release workflow. Build the macOS app from source with
+  `tools/package/macos.sh` (see [Build](#build)).
 
 ## Play
 
@@ -74,7 +75,7 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
   (`.zcci`, `.zcxi`). Encrypted dumps are refused. Recomp Force never asks for keys. The USA and European releases play in
   English, French, German, Italian or Spanish: choose the language in the launcher's Game tab. The Japanese release plays
   in Japanese, the only language it has.
-- A graphics card with Vulkan 1.3. On a Mac: Apple Silicon (M1 or newer) and macOS 13 or newer.
+- A graphics card with Vulkan 1.3. On a Mac built from source: Apple Silicon (M1 or newer) and macOS 13 or newer.
 - About 1 GB of free space, and an internet connection for the first build (it downloads its build tools, about
   105 MB).
 
@@ -85,10 +86,10 @@ To support the project: [Buy Me a Coffee](https://buymeacoffee.com/rengar).
      Files) and start `recomp-force.exe`.
    - **Linux / Steam Deck (x86_64):** `recomp-force-<version>-x86_64.AppImage`. Make it executable (`chmod +x`, or
      Properties -> Permissions in your file manager) and start it.
-   - **macOS (Apple Silicon):** `recomp-force-<version>-macos-arm64.zip`. Unzip it, move `recomp-force.app` to
-     Applications (or anywhere) and open it from there. The app is not notarized: the first time, macOS refuses to
-     open it; choose **Open Anyway** in System Settings > Privacy & Security (or run
-     `xattr -dr com.apple.quarantine recomp-force.app`).
+
+   macOS is not in the release downloads. Build the macOS app from source with `tools/package/macos.sh` (see
+   [Build](#build)). The app is not notarized: the first time, macOS refuses to open it; choose **Open Anyway** in
+   System Settings > Privacy & Security (or run `xattr -dr com.apple.quarantine recomp-force.app`).
 2. On the launcher's **Game** tab, under **Game file**, choose your dump with **Browse...** (or type its path).
 3. Click **Build the native code**. This recompiles the game's code from your dump, on your own computer. It takes a
    few minutes, once.
@@ -297,9 +298,10 @@ It is signed with the debug key; `RF_ANDROID_KEYSTORE`, `RF_ANDROID_KEYSTORE_PAS
 your own.
 
 `tools/package/` makes each release package in `dist/`: `windows.py` (the Windows zip, built with MSYS2 UCRT64),
-`appimage.sh` (the Linux AppImage) and `macos.sh` (the macOS app, on a Mac). The launcher's updater reads the GitHub
-releases of `RF_UPDATE_REPO` (`gminustwo/recomp-force`) and takes the file ending in `-windows-x64.zip`,
-`-x86_64.AppImage` or `-macos-arm64.zip`. The packages hold no user folder and nothing from the game.
+`appimage.sh` (the Linux AppImage) and `macos.sh` (the macOS app, on a Mac). The release workflow builds the Windows,
+Linux and Android packages only. The launcher's updater reads the GitHub releases of `RF_UPDATE_REPO`
+(`gminustwo/recomp-force`) and takes the file ending in `-windows-x64.zip`, `-x86_64.AppImage` or `-macos-arm64.zip`.
+The packages hold no user folder and nothing from the game.
 
 ## Credits
 

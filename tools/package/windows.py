@@ -3,7 +3,7 @@
   python tools/package/windows.py [build folder]      (default: build; MSYS2 UCRT64 in C:/msys64)
 
 The zip holds recomp-force.exe, recomp-force-direct.exe (the game without the launcher), the MSYS2 libraries it needs
-(SDL2, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
+(SDL2 with SDL3 for sdl2-compat, libpng, zlib, the GCC runtime, shaderc: the vertex shader compiler), recomp/ (the recompiler that builds the native code from the player's dump:
 tools/rf/recomp/bundle_files.txt, same layout), README.txt and the licenses. No game code or data: the player's dump, the code made from it, saves and settings all
 go in the user folder the program makes beside itself.
 """
@@ -94,6 +94,12 @@ def main():
     shutil.copy2(ROOT / 'native/runtime/shaders/fsr/LICENSE-AMD-FidelityFX.txt', out / 'LICENSE-AMD-FidelityFX.txt')
     if 'libzstd.dll' in dlls:   # zstd (compressed game files), BSD: MSYS2 keeps its license beside the package's files
         shutil.copy2(MSYS / 'ucrt64/share/licenses/zstd/LICENSE', out / 'LICENSE-zstd.txt')
+    for src, name in (   # SDL 2 compatibility library and SDL 3 (zlib)
+        ('ucrt64/share/licenses/sdl2-compat/LICENSE.txt', 'LICENSE-SDL2.txt'),
+        ('ucrt64/share/licenses/SDL3/LICENSE.txt', 'LICENSE-SDL3.txt'),
+    ):
+        if (MSYS / src).is_file():
+            shutil.copy2(MSYS / src, out / name)
     shutil.copy2(MSYS / 'ucrt64/share/licenses/shaderc/LICENSE', out / 'LICENSE-shaderc.txt')   # Apache 2.0
     # online rooms' libraries (tools/build_netdeps.sh, linked statically when the build had RF_NETDEPS)
     cache = (build / 'CMakeCache.txt').read_text(errors='replace') if (build / 'CMakeCache.txt').is_file() else ''
