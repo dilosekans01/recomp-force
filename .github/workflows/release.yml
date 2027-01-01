@@ -78,6 +78,7 @@ jobs:
             mingw-w64-ucrt-x86_64-pkgconf
             mingw-w64-ucrt-x86_64-python
             mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-libpng
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-zstd
@@ -154,26 +155,39 @@ jobs:
           command -v ninja >/dev/null || brew install ninja
       - name: Build shaderc for macOS 13 (arm64)
         run: |
-          set -euo pipefail
-          deps="$RUNNER_TEMP/rf-deps"
-          fetch() {
-            mkdir -p "$2"
-            curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
+          set -uo pipefail
+          log="$RUNNER_TEMP/shaderc-build.log"
+          build_shaderc() {
+            set -e
+            deps="$RUNNER_TEMP/rf-deps"
+            fetch() {
+              mkdir -p "$2"
+              curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
+            }
+            fetch https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz "$deps/shaderc"
+            fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/fb1379425b16e58dcbdda7be0f8604a7f5cdce78.tar.gz "$deps/shaderc/third_party/spirv-headers"
+            fetch https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz "$deps/shaderc/third_party/spirv-tools"
+            fetch https://github.com/KhronosGroup/glslang/archive/d1af4663be4afac702c852479b233a93272165b9.tar.gz "$deps/shaderc/third_party/glslang"
+            cmake -S "$deps/shaderc" -B "$deps/shaderc-build" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+              -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+              -DSHADERC_SKIP_TESTS=ON \
+              -DSHADERC_SKIP_EXAMPLES=ON \
+              -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+              -DSHADERC_SKIP_INSTALL=ON
+            cmake --build "$deps/shaderc-build" --target shaderc_shared -j 3
           }
-          fetch https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz "$deps/shaderc"
-          fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/fb1379425b16e58dcbdda7be0f8604a7f5cdce78.tar.gz "$deps/shaderc/third_party/spirv-headers"
-          fetch https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz "$deps/shaderc/third_party/spirv-tools"
-          fetch https://github.com/KhronosGroup/glslang/archive/d1af4663be4afac702c852479b233a93272165b9.tar.gz "$deps/shaderc/third_party/glslang"
-          cmake -S "$deps/shaderc" -B "$deps/shaderc-build" -G Ninja \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DSHADERC_SKIP_TESTS=ON \
-            -DSHADERC_SKIP_EXAMPLES=ON \
-            -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
-            -DSHADERC_SKIP_INSTALL=ON
-          cmake --build "$deps/shaderc-build" --target shaderc_shared -j 3
+          if ! build_shaderc 2>&1 | tee "$log"; then
+            {
+              echo '### shaderc build failed'
+              echo '```'
+              tail -120 "$log"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
       - name: Download build libraries
         run: |
           set -euo pipefail

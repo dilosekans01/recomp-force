@@ -37,9 +37,19 @@ def main():
     env = dict(os.environ, PATH=f'{MSYS / "ucrt64/bin"};{MSYS / "usr/bin"};' + os.environ.get('PATH', ''))
     subprocess.run([str(MSYS / 'ucrt64/bin/strip.exe'), '-s', str(out / exe.name)], check=True, env=env)
     ldd = subprocess.run([str(MSYS / 'usr/bin/ldd.exe'), str(exe)], capture_output=True, text=True, check=True, env=env).stdout
-    dlls = sorted({m.group(1) for m in re.finditer(r'=> /ucrt64/bin/(\S+\.dll)', ldd, re.I)})
-    if not {'SDL2.dll', 'libstdc++-6.dll'} <= set(dlls):
-        sys.exit(f'unexpected libraries: {dlls}')
+    dlls = {m.group(1) for m in re.finditer(r'=> /ucrt64/bin/(\S+\.dll)', ldd, re.I)}
+    if not {'SDL2.dll', 'libstdc++-6.dll'} <= dlls:
+        sys.exit(f'unexpected libraries: {sorted(dlls)}')
+    # MSYS2's SDL2 is sdl2-compat: it loads SDL3.dll with LoadLibrary at run time, so ldd does not list SDL3.dll.
+    # Copy it and the libraries it imports when the SDL2.dll in use asks for it.
+    sdl2 = MSYS / 'ucrt64/bin/SDL2.dll'
+    if sdl2.is_file() and b'SDL3.dll' in sdl2.read_bytes():
+        sdl3 = MSYS / 'ucrt64/bin/SDL3.dll'
+        if not sdl3.is_file():
+            sys.exit(f'{sdl3}: missing (pacman -S mingw-w64-ucrt-x86_64-sdl3)')
+        ldd3 = subprocess.run([str(MSYS / 'usr/bin/ldd.exe'), str(sdl3)], capture_output=True, text=True, check=True, env=env).stdout
+        dlls |= {'SDL3.dll'} | {m.group(1) for m in re.finditer(r'=> /ucrt64/bin/(\S+\.dll)', ldd3, re.I)}
+    dlls = sorted(dlls)
     for dll in dlls:
         shutil.copy2(MSYS / 'ucrt64/bin' / dll, out / dll)
     # shaderc, which runtime/pica_vsgen.c loads by name (not a link-time library, so ldd does not list it) to compile the
