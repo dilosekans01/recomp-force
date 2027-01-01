@@ -142,7 +142,9 @@ jobs:
     name: macOS arm64
     needs: prepare
     if: needs.prepare.outputs.publish == 'true'
-    runs-on: macos-26
+    # The arm64 runner pool is often full and cancels jobs before they start, so build the arm64 app
+    # on an Intel runner instead (CMake and Apple's toolchain cross-compile it).
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -150,7 +152,7 @@ jobs:
         run: |
           command -v cmake >/dev/null || brew install cmake
           command -v ninja >/dev/null || brew install ninja
-      - name: Build shaderc for macOS 13
+      - name: Build shaderc for macOS 13 (arm64)
         run: |
           set -euo pipefail
           deps="$RUNNER_TEMP/rf-deps"
@@ -171,7 +173,7 @@ jobs:
             -DSHADERC_SKIP_EXAMPLES=ON \
             -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
             -DSHADERC_SKIP_INSTALL=ON
-          cmake --build "$deps/shaderc-build" --target shaderc_shared glslc_exe -j 3
+          cmake --build "$deps/shaderc-build" --target shaderc_shared -j 3
       - name: Download build libraries
         run: |
           set -euo pipefail
@@ -186,7 +188,11 @@ jobs:
           mkdir -p "$deps/moltenvk"
           curl -fsSL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar |
             tar -x -C "$deps/moltenvk" --strip-components=1
-      - name: Build macOS app
+          # Host shader compiler for the Intel runner (the release archive is universal).
+          mkdir -p "$deps/glslang-host"
+          curl -fsSL https://github.com/KhronosGroup/glslang/releases/download/16.7.0/glslang-16.7.0-macos-universal-release.tar.gz |
+            tar -xz -C "$deps/glslang-host"
+      - name: Build macOS app (arm64)
         env:
           RF_SDL2_SOURCE: ${{ runner.temp }}/rf-deps/sdl2
           RF_ZSTD_SOURCE: ${{ runner.temp }}/rf-deps/zstd
@@ -199,9 +205,8 @@ jobs:
           RF_UPDATE_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          glslc="$(find "$RUNNER_TEMP/rf-deps/shaderc-build" -type f -name glslc -perm -111 | head -1)"
-          test -n "$glslc"
-          export PATH="$(dirname "$glslc"):$PATH"
+          export PATH="$RUNNER_TEMP/rf-deps/glslang-host/bin:$PATH"
+          command -v glslangValidator
           bash tools/package/macos.sh "$GITHUB_WORKSPACE/build-macos"
       - uses: actions/upload-artifact@v7
         with:
