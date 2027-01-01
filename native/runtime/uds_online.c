@@ -386,10 +386,21 @@ static void svc_message(const char *j) {
         S.lost_at = 0; S.info_sent = 0; S.info_dirty = 1;
     } else if (!strcmp(t, "member")) {   /* host: a player has a seat; its offer follows */
         const int seat = (int)json_int(j, "id", 0);
-        if (seat > 0 && link_by_seat(seat) < 0) { const int i = link_new(L_MEMBER); if (i >= 0) { S.l[i].seat = seat; S.l[i].started = now_s(); S.l[i].connecting = 1; } }
+        if (seat > 0) {
+            int old = link_by_seat(seat);
+            if (old >= 0) {
+                /* the seat was reused: the old link (up) keeps playing without a seat, or a failed join is dropped */
+                if (S.l[old].up) S.l[old].seat = 0; else link_free(old);
+            }
+            const int i = link_new(L_MEMBER);
+            if (i >= 0) { S.l[i].seat = seat; S.l[i].started = now_s(); S.l[i].connecting = 1; }
+        }
     } else if (!strcmp(t, "left")) {   /* host: a player's service socket closed: before its connection came up, it gave up */
         const int i = link_by_seat((int)json_int(j, "id", 0));
-        if (i >= 0 && !S.l[i].up) { fprintf(stderr, "uds: [net] a joining player gave up\n"); link_free(i); }
+        if (i >= 0) {
+            if (!S.l[i].up) { fprintf(stderr, "uds: [net] a joining player gave up\n"); link_free(i); }
+            else S.l[i].seat = 0;   /* (its connection is up: free the seat for the next player, keep the link) */
+        }
     } else if (!strcmp(t, "signal")) signal_in((int)json_int(j, "from", 0), j);
     else if (!strcmp(t, "room")) {   /* look: the room's details, now and when they change */
         uint8_t info[UO_INFO_MAX];

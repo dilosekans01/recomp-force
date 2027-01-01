@@ -169,13 +169,16 @@ static size_t beacon_frame(const uint8_t *ni, const uint8_t nodes[MAX_NODES][NOD
     uint8_t payload[0x12 + MAX_NODES * 0x1E]; size_t n = 0x12;
     memset(payload, 0, sizeof payload);
     const int max = ni[0x1D] > 0 && ni[0x1D] <= MAX_NODES ? ni[0x1D] : MAX_NODES;
+    uint16_t mask = 0;
     for (int i = 0; i < max; i++) {
         const uint8_t *nd = nodes[i];
+        if (le16(nd + 0x20)) mask |= (uint16_t)(1 << i);
         for (int b = 0; b < 8; b++) payload[n + b] = nd[7 - b];
         for (int c = 0; c < 10; c++) { payload[n + 8 + 2 * c] = nd[8 + 2 * c + 1]; payload[n + 8 + 2 * c + 1] = nd[8 + 2 * c]; }
         payload[n + 28] = nd[0x21]; payload[n + 29] = nd[0x20];
         n += 0x1E;
     }
+    payload[0x10] = (uint8_t)(mask >> 8); payload[0x11] = (uint8_t)mask;
     const size_t first = n < 0xFA ? n : 0xFA;
     out[o++] = 0xDD; out[o++] = (uint8_t)(4 + first); out[o++] = 0x00; out[o++] = 0x1F; out[o++] = 0x32; out[o++] = 24;
     memcpy(out + o, payload, first); o += first;
@@ -313,22 +316,28 @@ static void lose_link(const char *why) {   /* (under U) a player: the host is go
 static void deliver(uint16_t src, uint16_t dst, uint8_t channel, const uint8_t *data, uint16_t size) {
     const uint16_t me = le16(u.status + 8);
     if (src == me || (dst != me && dst != 0xFFFF)) return;
+    Bind *b = NULL, *wild = NULL;
     for (int i = 0; i < 16; i++) {
-        Bind *b = &u.binds[i];
-        if (!b->used || b->channel != channel || (b->node != 0xFFFF && b->node != src)) continue;
-        if (b->count == QUEUE) { b->head = (b->head + 1) % QUEUE; b->count--; }
-        Packet *p = &b->q[(b->head + b->count) % QUEUE];
-        p->src = src; p->size = size; memcpy(p->data, data, size);
-        b->count++;
-        signal_h(b->event);
-        if (trace()) {
-            char hex[3 * 512 + 1]; int o = 0;
-            for (int i = 0; i < size && i < 512; i++) o += snprintf(hex + o, sizeof hex - (size_t)o, "%02x ", data[i]);
-            fprintf(stderr, "uds: packet from node %u to %04x, channel %u, %u bytes: queued (%d waiting): %s\n", src, dst, channel, size, b->count, hex);
-        }
+        Bind *c = &u.binds[i];
+        if (!c->used || c->channel != channel) continue;
+        if (c->node == src) { b = c; break; }        /* first bind for this source wins */
+        if (c->node == 0xFFFF) wild = c;             /* else the last wildcard bind */
+    }
+    if (!b) b = wild;
+    if (!b) {
+        if (trace()) fprintf(stderr, "uds: packet from node %u to %04x, channel %u, %u bytes: no bind for it\n", src, dst, channel, size);
         return;
     }
-    if (trace()) fprintf(stderr, "uds: packet from node %u to %04x, channel %u, %u bytes: no bind for it\n", src, dst, channel, size);
+    if (b->count == QUEUE) { b->head = (b->head + 1) % QUEUE; b->count--; }
+    Packet *p = &b->q[(b->head + b->count) % QUEUE];
+    p->src = src; p->size = size; memcpy(p->data, data, size);
+    b->count++;
+    signal_h(b->event);
+    if (trace()) {
+        char hex[3 * 512 + 1]; int o = 0;
+        for (int i = 0; i < size && i < 512; i++) o += snprintf(hex + o, sizeof hex - (size_t)o, "%02x ", data[i]);
+        fprintf(stderr, "uds: packet from node %u to %04x, channel %u, %u bytes: queued (%d waiting): %s\n", src, dst, channel, size, b->count, hex);
+    }
 }
 
 /* ---- the network thread: what comes in ---- */
@@ -718,6 +727,7 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
     case 0x1B: case 0x01: {   /* InitializeWithVersion / Initialize: (shared memory size, NodeInfo[, version], shared memory) */
         pthread_mutex_lock(&U);
         if (!u.status_event) u.status_event = new_event();
+        for (int i = 0; i < 16; i++) if (u.binds[i].event) k_close_handle(u.binds[i].event);
         memcpy(u.self, &cmd[2], NODE_SIZE);
         memset(u.status, 0, STATUS_SIZE); st_set(US_NOT_CONNECTED, REASON_NONE);
         memset(u.nodes, 0, sizeof u.nodes); memset(u.binds, 0, sizeof u.binds); memset(u.peer_seen, 0, sizeof u.peer_seen);
@@ -767,14 +777,18 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
         return;
     }
     case 0x12: {   /* Bind(bind id, receive buffer size, channel, node) -> event */
+        const uint32_t bid = cmd[1]; const uint8_t channel = (uint8_t)cmd[3];
+        if (!bid || !channel) { reply(cmd, 1, 0xE10113EAu); return; }
         pthread_mutex_lock(&U);
+        for (int i = 0; i < 16; i++) if (u.binds[i].used && u.binds[i].bind_id == bid) {
+            u.binds[i].used = 0; signal_h(u.binds[i].event); if (u.binds[i].event) k_close_handle(u.binds[i].event); u.binds[i].event = 0;
+        }
         int k = -1;
-        for (int i = 0; i < 16; i++) if (u.binds[i].used && u.binds[i].channel == (uint8_t)cmd[3]) k = i;   /* (the channel again) */
         for (int i = 0; i < 16 && k < 0; i++) if (!u.binds[i].used) k = i;
         if (k >= 0) {
             Bind *b = &u.binds[k];
-            if (!b->event) b->event = new_event();
-            b->used = 1; b->bind_id = cmd[1]; b->channel = (uint8_t)cmd[3]; b->node = (uint16_t)cmd[4]; b->head = b->count = 0;
+            b->used = 1; b->bind_id = bid; b->channel = channel; b->node = (uint16_t)cmd[4]; b->head = b->count = 0;
+            b->event = new_event();   /* a fresh one-shot event: the old event stays signaled */
             cmd[0] = HDR(0x12, 1, 2); cmd[1] = RES_OK; cmd[2] = 0; cmd[3] = k_new_handle(k_obj(b->event));
         }
         pthread_mutex_unlock(&U);
@@ -783,8 +797,11 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
     }
     case 0x13: {   /* Unbind(bind id) */
         const uint32_t bid = cmd[1];
+        if (!bid) { reply(cmd, 1, 0xE10113EAu); return; }
         pthread_mutex_lock(&U);
-        for (int i = 0; i < 16; i++) if (u.binds[i].used && u.binds[i].bind_id == bid) { u.binds[i].used = 0; signal_h(u.binds[i].event); }
+        for (int i = 0; i < 16; i++) if (u.binds[i].used && u.binds[i].bind_id == bid) {
+            u.binds[i].used = 0; signal_h(u.binds[i].event); if (u.binds[i].event) k_close_handle(u.binds[i].event); u.binds[i].event = 0;
+        }
         pthread_mutex_unlock(&U);
         cmd[0] = HDR(0x13, 5, 0); cmd[1] = RES_OK; cmd[2] = bid; cmd[3] = cmd[4] = cmd[5] = 0;
         return;
@@ -927,7 +944,7 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
         const uint16_t nid = le16(u.status + 8);
         memset(u.status, 0, STATUS_SIZE); st_set(US_NOT_CONNECTED, REASON_NONE); put16(u.status + 8, nid);
         signal_h(u.status_event);
-        for (int i = 0; i < 16; i++) if (u.binds[i].used) { u.binds[i].used = 0; signal_h(u.binds[i].event); }
+        for (int i = 0; i < 16; i++) if (u.binds[i].used) { u.binds[i].used = 0; signal_h(u.binds[i].event); if (u.binds[i].event) k_close_handle(u.binds[i].event); u.binds[i].event = 0; }
         pthread_mutex_unlock(&U);
         reply(cmd, 1, RES_OK); return;
     }
@@ -938,7 +955,7 @@ void uds_handle(KThread *t, uint32_t *cmd, KObject *s) {
         memset(u.peer_seen, 0, sizeof u.peer_seen);
         memset(u.status, 0, STATUS_SIZE); st_set(US_NOT_CONNECTED, REASON_NONE); put16(u.status + 8, 1);
         signal_h(u.status_event);
-        for (int i = 0; i < 16; i++) if (u.binds[i].used) { u.binds[i].used = 0; signal_h(u.binds[i].event); }
+        for (int i = 0; i < 16; i++) if (u.binds[i].used) { u.binds[i].used = 0; signal_h(u.binds[i].event); if (u.binds[i].event) k_close_handle(u.binds[i].event); u.binds[i].event = 0; }
         fprintf(stderr, "uds: the network closed\n");
         pthread_mutex_unlock(&U);
         reply(cmd, 1, RES_OK); return;

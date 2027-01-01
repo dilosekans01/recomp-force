@@ -105,6 +105,11 @@ uint32_t k_new_handle(KObject *o) {
         if (!handles[i]) { handles[i] = o; return 0x1000u + (uint32_t)i; }
     fprintf(stderr, "kernel: out of handles\n"); abort();
 }
+void k_close_handle(uint32_t h) {
+    if (h > 0x1000u && h < 0x1000u + MAX_HANDLES) {
+        pthread_mutex_lock(&K); handles[h - 0x1000u] = NULL; pthread_mutex_unlock(&K);
+    }
+}
 
 KObject *k_obj(uint32_t h) {
     if (h == H_CUR_THREAD) return cur ? cur->obj : NULL;

@@ -72,6 +72,7 @@ uint32_t k_region_state(uint32_t addr);                                         
 int k_region_list(uint32_t *base, uint32_t *size, uint32_t *state, int max);
 extern int g_main_prio;                        /* from the exheader (ARM11 local caps) */
 uint32_t k_new_handle(KObject *o);
+void k_close_handle(uint32_t h);
 KObject *k_obj(uint32_t h);
 KObject *k_alloc(KType t);
 KThread *k_current(void);
