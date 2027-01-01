@@ -1,0 +1,302 @@
+# Builds the release packages and publishes them as a GitHub release.
+#
+# A push (or a manual run from the Actions tab) builds the packages when the version in
+# native/CMakeLists.txt has no release v<version> yet. A version already released is skipped, so
+# normal pushes cost nothing. To make a release, raise RF_NATIVE_VERSION, add
+# .github/release-notes/<version>.md if wanted, and push (or push a v<version> tag).
+#
+# Packages: Windows x64, Linux x86_64 AppImage, macOS arm64, and the experimental Android arm64 APK.
+name: Release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Check version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.check.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Read version
+        id: version
+        run: |
+          version="$(sed -n 's/^set(RF_NATIVE_VERSION "\([^"]*\)").*/\1/p' native/CMakeLists.txt | tr -d '\r')"
+          test -n "$version" || { echo "no RF_NATIVE_VERSION in native/CMakeLists.txt" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check for an existing release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release v$version already exists; no package build needed."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Release v$version does not exist; build and publish it."
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  windows:
+    name: Windows x64
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            perl
+            curl
+            tar
+            bzip2
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-libpng
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-zstd
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+      - name: Build online libraries
+        run: JOBS=4 bash tools/build_netdeps.sh "$PWD/build/netdeps"
+      - name: Build recomp-force
+        env:
+          RF_UPDATE_REPO: ${{ github.repository }}
+        run: |
+          cmake -S native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRF_NETDEPS="$(cygpath -m "$PWD/build/netdeps")" \
+            -DRF_UPDATE_REPO="$RF_UPDATE_REPO"
+          cmake --build build -j 4
+      - name: Pack Windows zip
+        run: python tools/package/windows.py build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    name: Linux x86_64
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake ninja-build pkg-config ca-certificates curl \
+            bzip2 perl patchelf file desktop-file-utils \
+            libvulkan-dev glslang-tools libpng-dev zlib1g-dev libsdl2-dev libzstd-dev
+      - name: Install linuxdeploy
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-tools"
+          curl -fsSL -o "$RUNNER_TEMP/appimage-tools/linuxdeploy-x86_64.AppImage" \
+            https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimage-tools/linuxdeploy-x86_64.AppImage"
+      - name: Build AppImage
+        env:
+          LINUXDEPLOY: ${{ runner.temp }}/appimage-tools/linuxdeploy-x86_64.AppImage
+          RF_NETDEPS: ${{ github.workspace }}/build/netdeps
+          RF_JOBS: 4
+          RF_UPDATE_REPO: ${{ github.repository }}
+        run: bash tools/package/appimage.sh "$GITHUB_WORKSPACE/build"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux-x86_64
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    name: macOS arm64
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install build tools
+        run: |
+          command -v cmake >/dev/null || brew install cmake
+          command -v ninja >/dev/null || brew install ninja
+      - name: Build shaderc for macOS 13
+        run: |
+          set -euo pipefail
+          deps="$RUNNER_TEMP/rf-deps"
+          fetch() {
+            mkdir -p "$2"
+            curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
+          }
+          fetch https://github.com/google/shaderc/archive/refs/tags/v2026.5.tar.gz "$deps/shaderc"
+          fetch https://github.com/KhronosGroup/SPIRV-Headers/archive/fb1379425b16e58dcbdda7be0f8604a7f5cdce78.tar.gz "$deps/shaderc/third_party/spirv-headers"
+          fetch https://github.com/KhronosGroup/SPIRV-Tools/archive/bae21b0eccf2959ae63addd37723403a30eb1070.tar.gz "$deps/shaderc/third_party/spirv-tools"
+          fetch https://github.com/KhronosGroup/glslang/archive/d1af4663be4afac702c852479b233a93272165b9.tar.gz "$deps/shaderc/third_party/glslang"
+          cmake -S "$deps/shaderc" -B "$deps/shaderc-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DSHADERC_SKIP_TESTS=ON \
+            -DSHADERC_SKIP_EXAMPLES=ON \
+            -DSHADERC_SKIP_COPYRIGHT_CHECK=ON \
+            -DSHADERC_SKIP_INSTALL=ON
+          cmake --build "$deps/shaderc-build" --target shaderc_shared glslc_exe -j 3
+      - name: Download build libraries
+        run: |
+          set -euo pipefail
+          deps="$RUNNER_TEMP/rf-deps"
+          fetch() {
+            mkdir -p "$2"
+            curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
+          }
+          fetch https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz "$deps/sdl2"
+          fetch https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz "$deps/zstd"
+          fetch https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.57.tar.gz "$deps/libpng"
+          mkdir -p "$deps/moltenvk"
+          curl -fsSL https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar |
+            tar -x -C "$deps/moltenvk" --strip-components=1
+      - name: Build macOS app
+        env:
+          RF_SDL2_SOURCE: ${{ runner.temp }}/rf-deps/sdl2
+          RF_ZSTD_SOURCE: ${{ runner.temp }}/rf-deps/zstd
+          RF_PNG_SOURCE: ${{ runner.temp }}/rf-deps/libpng
+          MOLTENVK: ${{ runner.temp }}/rf-deps/moltenvk
+          SHADERC: ${{ runner.temp }}/rf-deps/shaderc-build/libshaderc/libshaderc_shared.1.dylib
+          SHADERC_LICENSE: ${{ runner.temp }}/rf-deps/shaderc/LICENSE
+          RF_NETDEPS: ${{ github.workspace }}/build-macos/netdeps
+          RF_JOBS: 3
+          RF_UPDATE_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          glslc="$(find "$RUNNER_TEMP/rf-deps/shaderc-build" -type f -name glslc -perm -111 | head -1)"
+          test -n "$glslc"
+          export PATH="$(dirname "$glslc"):$PATH"
+          bash tools/package/macos.sh "$GITHUB_WORKSPACE/build-macos"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-arm64
+          path: dist/*.zip
+          if-no-files-found: error
+
+  android:
+    name: Android arm64
+    needs: prepare
+    if: needs.prepare.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;27.3.13750724" \
+            "cmake;3.31.6"
+      - name: Download build libraries
+        run: |
+          set -euo pipefail
+          deps="$RUNNER_TEMP/rf-deps"
+          fetch() {
+            mkdir -p "$2"
+            curl -fsSL "$1" | tar -xz -C "$2" --strip-components=1
+          }
+          fetch https://github.com/libsdl-org/SDL/releases/download/release-2.32.10/SDL2-2.32.10.tar.gz "$deps/sdl2"
+          fetch https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz "$deps/zstd"
+          fetch https://github.com/pnggroup/libpng/archive/refs/tags/v1.6.57.tar.gz "$deps/libpng"
+      - name: Build APK
+        env:
+          RF_SDL2: ${{ runner.temp }}/rf-deps/sdl2
+          RF_ZSTD: ${{ runner.temp }}/rf-deps/zstd
+          RF_PNG: ${{ runner.temp }}/rf-deps/libpng
+        run: |
+          chmod +x native/android/gradlew
+          cd native/android
+          ./gradlew --no-daemon assembleRelease \
+            -Prf.sdl2="$RF_SDL2" -Prf.zstd="$RF_ZSTD" -Prf.png="$RF_PNG" -Prf.jobs=4
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-arm64
+          path: native/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: [prepare, windows, linux, macos, android]
+    if: >-
+      needs.prepare.outputs.publish == 'true' &&
+      needs.windows.result == 'success' &&
+      needs.linux.result == 'success' &&
+      needs.macos.result == 'success' &&
+      needs.android.result == 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          for file in \
+            "recomp-force-$VERSION-windows-x64.zip" \
+            "recomp-force-$VERSION-x86_64.AppImage" \
+            "recomp-force-$VERSION-macos-arm64.zip" \
+            "recomp-force-$VERSION-android-arm64.apk"; do
+            test -f "dist/$file" || { echo "missing dist/$file" >&2; exit 1; }
+          done
+          notes=".github/release-notes/$VERSION.md"
+          files=(
+            "dist/recomp-force-$VERSION-windows-x64.zip"
+            "dist/recomp-force-$VERSION-x86_64.AppImage"
+            "dist/recomp-force-$VERSION-macos-arm64.zip"
+            "dist/recomp-force-$VERSION-android-arm64.apk"
+          )
+          if [ -f "$notes" ]; then
+            gh release create "v$VERSION" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Recomp Force $VERSION" --notes-file "$notes"
+          else
+            gh release create "v$VERSION" "${files[@]}" \
+              --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Recomp Force $VERSION" --generate-notes
+          fi

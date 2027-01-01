@@ -27,7 +27,8 @@ version="$(sed -n 's/^set(RF_NATIVE_VERSION "\([^"]*\)").*/\1/p' "$root/native/C
 netdeps="${RF_NETDEPS:-$HOME/recomp-force-netdeps}"
 JOBS="$jobs" bash "$root/tools/build_netdeps.sh" "$netdeps"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release ${sdl:+-DRF_SDL2_SOURCE="$sdl"} \
-      ${zstd:+-DRF_ZSTD_SOURCE="$zstd"} -DRF_NETDEPS="$netdeps"
+      ${zstd:+-DRF_ZSTD_SOURCE="$zstd"} -DRF_NETDEPS="$netdeps" \
+      -DRF_UPDATE_REPO="${RF_UPDATE_REPO:-gminustwo/recomp-force}"
 ninja -C "$build" -j "$jobs" recomp-force
 
 appdir="$build/AppDir"

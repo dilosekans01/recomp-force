@@ -41,6 +41,7 @@ MACOS_MIN=$min JOBS="$jobs" bash "$root/tools/build_netdeps.sh" "$netdeps"
 cmake -S "$root/native" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_DEPLOYMENT_TARGET=$min -DRF_NETDEPS="$netdeps" \
       -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DRF_SDL2_SOURCE="$RF_SDL2_SOURCE" -DRF_ZSTD_SOURCE="$RF_ZSTD_SOURCE" -DRF_PNG_SOURCE="$RF_PNG_SOURCE" \
+      -DRF_UPDATE_REPO="${RF_UPDATE_REPO:-gminustwo/recomp-force}" \
       -DVulkan_LIBRARY="$mvk_lib" -DVulkan_INCLUDE_DIR="$mvk_include" -DCMAKE_IGNORE_PREFIX_PATH="/opt/homebrew;/usr/local" \
       ${glslc:+-DGLSLC="$glslc"} ${glslang:+-DGLSLANG="$glslang"}
 ninja -C "$build" -j "$jobs" recomp-force
